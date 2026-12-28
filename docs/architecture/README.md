@@ -113,4 +113,4 @@ twice, also when the log was empty in between.
 ## Testing
 
 The tests of `plugin` run against simulated devices, over both logins. To try the plugin by hand, start the simulator as a
-program; without arguments it lists its models. `P110:klap@127.0.0.2` plays a plug with Third-Party Compatibility turned on.
+program; without arguments it lists its models. `P110:klap@192.0.2.40` plays a plug with Third-Party Compatibility turned on.
