@@ -13,12 +13,85 @@ https://github.com/rust-lang/rust
 
 ## Notices inside source files
 
-Some packages contain code of others and name them only in their source files. All of it is under the MIT licence or
-offered under it, except where noted; the text of the licence is below.
+Some packages contain code of others and name them only in their source files, or come without a licence file that names
+their owner. All of it is under the MIT licence or offered under it, except where noted; the texts of the licences are below.
 
+- aes: Fixsliced AES, adapted from the C implementation by Alexandre Adomnicai.
+- aws-lc-rs: Copyright Amazon.com, Inc. or its affiliates; Copyright 2015-2022 Brian Smith; ISC.
+- aws-lc-sys contains AWS-LC. Copyright Amazon.com, Inc. or its affiliates, Apache-2.0 OR ISC. Parts of it:
+  BoringSSL, Copyright (c) 2014-2024 Google Inc., Copyright 2016 Brian Smith, Copyright 2022 Robert Nagy, Copyright 2020
+  Arm Ltd, ISC, and Copyright (c) 2025-2026 Google Inc., Apache-2.0; OpenSSL, Copyright (c) 1998-2011 The OpenSSL Project,
+  Copyright (c) 1995-1998 Eric Young (eay@cryptsoft.com), Copyright 2002 Sun Microsystems, Inc., Copyright 2005 Nokia,
+  Copyright 2012-2021 Intel Corporation, Apache-2.0; mlkem-native and mldsa-native, Copyright (c) their project authors,
+  Apache-2.0 OR ISC OR MIT; Fiat Cryptography, Copyright (c) 2015-2020 the fiat-crypto authors, MIT; s2n-bignum, Copyright
+  Amazon.com, Inc. or its affiliates, Apache-2.0 OR ISC OR MIT-0; Jitter Entropy, Copyright (C) 2017-2025 Stephan Mueller
+  <smueller@chronox.de>, used under BSD-3-Clause.
+- base64ct: Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com).
+- bitstream-io: Copyright 2017 Brian Langenberger.
+- chrono: Copyright (c) 2014-2026 Kang Seonghoon and contributors; portions copyright (c) 2015 John Nagle. The reader of the
+  time zones of Android is ported from the Android Open Source Project, Apache-2.0.
+- chrono-tz: copyright its contributors.
+- cookie: contains a macro of static_assertions, Copyright (c) 2017 Nikolai Vazquez.
+- cpubits: contains a macro of cfg-if, Copyright (c) 2014 Alex Crichton.
+- crypto-bigint: Copyright (c) 2014 The Rust Project Developers; Copyright (c) 2023 Privacy Scaling Explorations Team.
+- crypto-primes: contains code of FreeBSD. Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at
+  SunSoft, a Sun Microsystems, Inc. business. Permission to use, copy, modify, and distribute this software is freely
+  granted, provided that this notice is preserved.
+- der: Copyright (c) 2016 The humantime Developers.
+- document-features: Copyright (c) SixtyFPS GmbH <info@sixtyfps.io>.
+- form_urlencoded, idna, percent-encoding and url: Copyright 2013-2016 The rust-url developers.
+- futures-channel: its queue is under the licence of two clauses that follows this list.
+- hex-slice: Copyright Ceri Storey.
+- http-auth: Copyright (C) 2021 Scott Lamb.
+- hyper-rustls: contains a file of hyper-tls, copyright Sean McArthur.
+- icu_provider, lazy_static, log, num-traits, siphasher, socket2, unicode-segmentation, unicode-xid, utf8_iter and hex: contain
+  code of The Rust Project Developers, Copyright 2012-2024.
+- ident_case: Copyright 2017 Serde Developers.
+- if-addrs: Copyright 2018 MaidSafe.net limited.
+- mp4ra-rust: Copyright David Holroyd.
+- rand, rand_chacha and rand_core: Copyright 2018 Developers of the Rand project; Copyright 2019 The CryptoCorrosion
+  Contributors.
+- retina: Copyright (C) The Retina Authors.
+- rustls-webpki and untrusted: Copyright 2015-2021 Brian Smith, Copyright 2022 Rafael Fernández López, ISC.
+- sdp-types: Copyright (C) 2019 Sebastian Dröge, Copyright (C) 2026 Taruntej Kanakamalla.
 - serde_json: the module `lexical` is derived from the crate `lexical`, copyright Alexander Huszagh.
-- zmij: a line-by-line port of the C++ implementation by Victor Zverovich, Copyright (c) 2025 Victor Zverovich.
+- sha2: the backend for arm64 is adapted from Mbed TLS, copyright The Mbed TLS Contributors, Apache-2.0.
+- stable_deref_trait: Copyright 2017 Robert Grosse.
+- subtle: Copyright (c) 2016-2018 isis lovecruft, Henry de Valence, BSD-3-Clause.
+- sync_wrapper: Copyright 2020 Actyx AG, Apache-2.0.
+- tower: the balancing by load is derived from Finagle, Copyright 2017 Twitter Inc., Apache-2.0.
 - uuid: Copyright 2013-2014 The Rust Project Developers, Copyright 2018 The Uuid Project Developers.
+- zmij: a line-by-line port of the C++ implementation by Victor Zverovich, Copyright (c) 2025 Victor Zverovich.
+
+The queue of futures-channel:
+
+```text
+Copyright (c) 2010-2011 Dmitry Vyukov. All rights reserved.
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+   1. Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+
+   2. Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY DMITRY VYUKOV "AS IS" AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT
+SHALL DMITRY VYUKOV OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The views and conclusions contained in the software and documentation are
+those of the authors and should not be interpreted as representing official
+policies, either expressed or implied, of Dmitry Vyukov.
+```
 
 ## Licence texts
 {{#each licenses}}

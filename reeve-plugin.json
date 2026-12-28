@@ -1,21 +1,86 @@
 {
   "pluginTypeId": "tapo",
   "displayName": "TP-Link Tapo",
-  "description": "Control TP-Link Tapo devices directly over your home network, without the cloud.",
+  "description": "Control TP-Link Tapo plugs, switches, lights and hubs with their sensors directly over your home network, without the cloud.",
   "version": "REPLACED_BY_CI",
   "executable": "reeve-tapo",
   "capabilities": [ "input" ],
   "minSdkVersion": "1.16.0",
-  "permissions": [],
+  "permissions": [
+    {
+      "code": "storage",
+      "required": false
+    }
+  ],
   "declared": {
     "schemaVersion": 1,
     "factory": {
       "displayName": "TP-Link Tapo",
-      "description": "Controls TP-Link Tapo devices over the local network.",
+      "description": "Controls TP-Link Tapo plugs, switches, lights and hubs over the local network with the TP-Link account they were set up with.",
       "category": "Input",
-      "configurationSchema": [],
+      "configurationSchema": [
+        {
+          "name": "email",
+          "label": "E-mail",
+          "type": "Text",
+          "required": true,
+          "sensitive": true,
+          "defaultValue": null,
+          "description": "The e-mail of the TP-Link account the devices were set up with in the Tapo app. The plugin uses it to sign in to the devices and never contacts the cloud.",
+          "options": null
+        },
+        {
+          "name": "password",
+          "label": "Password",
+          "type": "Password",
+          "required": true,
+          "sensitive": true,
+          "defaultValue": null,
+          "description": "The password of the same account. Upper and lower case count. After a change in the Tapo app, enter the new one here.",
+          "options": null
+        },
+        {
+          "name": "discovery",
+          "label": "Discovery",
+          "type": "Select",
+          "required": false,
+          "sensitive": false,
+          "defaultValue": "search",
+          "description": "Search the network finds the devices by broadcast and also asks the listed addresses. Listed addresses only contacts nothing else.",
+          "options": [
+            {
+              "value": "search",
+              "label": "Search the network"
+            },
+            {
+              "value": "listed",
+              "label": "Listed addresses only"
+            }
+          ]
+        },
+        {
+          "name": "addresses",
+          "label": "Addresses",
+          "type": "Text",
+          "required": false,
+          "sensitive": false,
+          "defaultValue": null,
+          "description": "Addresses or host names of devices, separated by commas, at most 64. Enter them when broadcasts do not reach the devices, as in another VLAN or from a container. Example: 192.0.2.30, 192.0.2.31",
+          "options": null
+        },
+        {
+          "name": "pollSeconds",
+          "label": "Poll interval (seconds)",
+          "type": "Integer",
+          "required": false,
+          "sensitive": false,
+          "defaultValue": "5",
+          "description": "How often each device is asked for its state, from 2 to 3600 seconds.",
+          "options": null
+        }
+      ],
       "discoveryMatchers": [],
-      "requestedPermissions": [],
+      "requestedPermissions": [ "storage" ],
       "requestedDeviceTypes": [],
       "requestedHosts": [],
       "supportsConfigFlow": false

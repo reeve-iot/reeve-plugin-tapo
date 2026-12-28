@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["plugin"]
+members = ["plugin", "simulator"]
 
 [workspace.package]
 version = "0.0.0"
@@ -9,8 +9,29 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-reeve-plugin = "=1.16.0"
+aes = "0.9"
+base16ct = { version = "1.0", features = ["alloc"] }
+base64 = "0.23"
+cbc = { version = "0.2", features = ["alloc"] }
+ccm = "0.6"
+hkdf = "0.13"
+hmac = "0.13"
+http-body-util = "0.1"
+hyper = { version = "1.8", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+if-addrs = "0.16"
+md-5 = "0.11"
+p256 = { version = "0.14", default-features = false, features = ["arithmetic"] }
+pbkdf2 = "0.13"
+rand = "0.10"
 serde_json = "1"
+sha1 = "0.11"
+sha2 = "0.11"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+
+reeve-plugin = "=1.16.0"
+tapo = { version = "0.13.0", features = ["debug"] }
+tapo-simulator = { path = "simulator" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
