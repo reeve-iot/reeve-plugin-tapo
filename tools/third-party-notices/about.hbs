@@ -1,0 +1,31 @@
+# Third-party notices
+
+This plugin contains the following third-party packages.
+
+| Package | Version | Licence | Source |
+|---|---|---|---|
+{{#each crates}}
+| {{package.name}} | {{package.version}} | {{license}} | {{#if package.repository}}{{package.repository}}{{else}}https://crates.io/crates/{{package.name}}{{/if}} |
+{{/each}}
+
+It also contains the Rust standard library, copyright The Rust Project Developers, under MIT OR Apache-2.0:
+https://github.com/rust-lang/rust
+
+## Notices inside source files
+
+Some packages contain code of others and name them only in their source files. All of it is under the MIT licence or
+offered under it, except where noted; the text of the licence is below.
+
+- serde_json: the module `lexical` is derived from the crate `lexical`, copyright Alexander Huszagh.
+- zmij: a line-by-line port of the C++ implementation by Victor Zverovich, Copyright (c) 2025 Victor Zverovich.
+- uuid: Copyright 2013-2014 The Rust Project Developers, Copyright 2018 The Uuid Project Developers.
+
+## Licence texts
+{{#each licenses}}
+
+### {{name}}: {{#each used_by}}{{#unless @first}}, {{/unless}}{{crate.name}} {{crate.version}}{{/each}}
+
+```text
+{{{text}}}
+```
+{{/each}}
