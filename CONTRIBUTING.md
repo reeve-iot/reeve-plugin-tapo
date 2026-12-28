@@ -10,7 +10,7 @@ cargo build
 
 The crates come from crates.io. No credentials are needed.
 
-The workspace has one package, `plugin/`, which is the program. See
+The workspace has two packages: `plugin/` is the program, and `simulator/` plays the devices for the tests. See
 [Architecture](docs/architecture/README.md#structure).
 
 ### Packing
@@ -37,24 +37,29 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-The tests need no device and no Reeve backend.
+The tests run against simulated devices on Linux: each one gets an address of its own in 127.0.0.0/8 and answers on UDP port
+20002 there. They need no device and no Reeve backend.
 
 ## Things to keep in step
 
 - The `reeve-plugin` crate in `Cargo.toml` and `minSdkVersion` in `reeve-plugin.json` name the same SDK version.
-- The `declared` section of `reeve-plugin.json` is written by hand. Its configuration fields match what the plugin
-  reads.
+- The `declared` section of `reeve-plugin.json` is written by hand. Its configuration fields match what
+  `plugin/src/config.rs` reads.
 - `PLUGINDEV_VERSION` in both workflows is the version of the tool that packs the plugin. It is at least the SDK
   version of the plugin.
 - `tools/third-party-notices/about.hbs` lists the notices that crates carry only inside source files. When a crate is
   added or moved to another version, search its sources for new ones.
+- `plugin/src/gate.rs` recognises a proof by the path or the method of the request, as the crate `tapo` sends them.
+- The login in `simulator/src/login/` and `simulator/src/http.rs` comes from the tests of the crate `tapo`. When the crate
+  moves to another version, compare them with its tests, and name the new version in their headers.
 - `executable` in `reeve-plugin.json` is the name of the package in `plugin/`.
 
 ## Third-party code
 
 Take a dependency only when its declared licence is MIT, Apache-2.0, BSD or as permissive, and all it brings along is too.
 [about.toml](tools/third-party-notices/about.toml) names the licences that are accepted, and the build fails on any other.
-Code or test data taken from another project keeps its notice in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+The crate [`tapo`](https://github.com/mihai-dinculescu/tapo) (MIT) speaks to the devices, and the simulator's side of the
+login is taken from its tests. Code or test data taken from another project keeps its notice in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Pull requests
 

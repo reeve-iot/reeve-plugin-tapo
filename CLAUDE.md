@@ -6,8 +6,8 @@ plugin, [CONTRIBUTING.md](CONTRIBUTING.md) covers building, testing, pull reques
 
 ## What this repository is
 
-The Tapo plugin for Reeve, a native program in Rust that controls TP-Link Tapo devices over the local network. It is
-built and released independently of the platform ([reeve-iot/reeve](https://github.com/reeve-iot/reeve)) as one signed
+The Tapo plugin for Reeve, a native program in Rust that controls TP-Link Tapo devices over the local network with
+the crate `tapo`. It is built and released independently of the platform ([reeve-iot/reeve](https://github.com/reeve-iot/reeve)) as one signed
 OCI artifact for x86-64 and arm64. It builds against the `reeve-plugin` crate of the Reeve SDK, never the platform
 source tree; a cross-repository problem is fixed by releasing the SDK or raising a minimum version.
 
@@ -20,7 +20,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-The tests need no device and no Reeve backend.
+The tests run against simulated devices, on Linux only. They need no device and no Reeve backend.
 
 ## Rules to read before changing code
 

@@ -7,11 +7,19 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-reeve-plugin.workspace = true
+base64.workspace = true
+if-addrs.workspace = true
+pbkdf2.workspace = true
+rand.workspace = true
+reeve-plugin = { workspace = true, features = ["async"] }
+serde_json.workspace = true
+sha2.workspace = true
+tapo.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 reeve-plugin = { workspace = true, features = ["harness"] }
-serde_json.workspace = true
+tapo-simulator.workspace = true
 
 [lints]
 workspace = true
