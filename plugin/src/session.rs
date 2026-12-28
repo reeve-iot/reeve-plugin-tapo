@@ -7,6 +7,7 @@ use tapo::requests::TemperatureUnitKE100;
 use tapo::responses::{S200Event, TriggerLog};
 use tapo::{
     ApiClient, DeviceType, Error, HandlerExt, HubHandler, PlugEnergyMonitoringHandler, PowerStripEnergyMonitoringHandler,
+    TapoResponseError,
 };
 
 use crate::commands::Change;
@@ -17,6 +18,7 @@ use crate::reading::{self, Body, Meter, Reading};
 use crate::search::{Found, foreign};
 use crate::trouble::Trouble;
 
+const NO_CODE: &str = "missing field `error_code`";
 const PAGE: usize = 10;
 const MOST_PAGES: usize = 13;
 const MOST_SOCKETS: usize = 10;
@@ -112,12 +114,19 @@ impl Session {
         let (holds, ip) = (permit.holds.clone(), permit.ip);
         let gate = Gate::open(found.address, permit).await.map_err(|_| Trouble::Unknown)?;
         let handler = login(&gate, Handler::connect(account, &gate, found.kind)).await?;
-        let info = handler.info().await?;
-        holds.welcome(ip).await;
+        let info = match handler.info().await {
+            Err(error) if speaks_another_language(&error) && !holds.knows(ip) => {
+                holds.clear(ip).await;
+                return Err(Trouble::OtherPlugin);
+            }
+            info => info?,
+        };
         let family = info["type"].as_str().unwrap_or_default();
         if let Some(foreign) = foreign(family, info["model"].as_str().unwrap_or_default()) {
+            holds.clear(ip).await;
             return Err(foreign);
         }
+        holds.welcome(ip).await;
         let components = handler.components().await?;
         let actual = match components.contains("child_device") {
             true if family.contains("HUB") => Kind::Hub,
@@ -445,6 +454,14 @@ impl Handler {
             Handler::Hub(hub) => hub.get_component_list().await?,
         };
         Ok(components.into_iter().map(|component| component.id).collect())
+    }
+}
+
+fn speaks_another_language(error: &Error) -> bool {
+    match error {
+        Error::Tapo(TapoResponseError::DeviceError { kind, .. }) => *kind == "UNKNOWN_METHOD",
+        Error::Serde(error) => error.is_data() && error.to_string().starts_with(NO_CODE),
+        _ => false,
     }
 }
 

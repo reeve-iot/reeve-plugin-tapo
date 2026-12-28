@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -7,6 +8,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reeve_plugin::Result;
 use serde_json::{Map, Value, json};
 use sha2::Sha256;
+use tokio::sync::Notify;
 
 use crate::config::Account;
 use crate::lock;
@@ -30,6 +32,8 @@ pub struct Holds {
     mark: u8,
     kept: Mutex<Kept>,
     saving: tokio::sync::Mutex<()>,
+    ended: Notify,
+    waiting: AtomicUsize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -38,7 +42,10 @@ struct Kept {
     held: BTreeMap<Ipv4Addr, Hold>,
     failures: Vec<(u64, Ipv4Addr)>,
     known: BTreeMap<Ipv4Addr, Known>,
+    running: BTreeMap<Ipv4Addr, HasProof>,
 }
+
+type HasProof = bool;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Hold {
@@ -52,15 +59,61 @@ struct Known {
     cuts: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Room {
+    Now,
+    Later,
+    None,
+}
+
+pub struct Turn {
+    holds: Arc<Holds>,
+    ip: Ipv4Addr,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        lock(&self.holds.kept).running.remove(&self.ip);
+        self.holds.ended.notify_waiters();
+    }
+}
+
 impl Kept {
     fn forget_the_old(&mut self, now: u64) {
         self.failures.retain(|(at, _)| at + FAILURES_COUNT_FOR > now);
         self.known.retain(|_, known| known.at + KNOWN_FOR > now);
     }
 
-    fn keeps_out(&mut self, ip: Ipv4Addr, now: u64) -> bool {
+    fn has_room_for(&mut self, ip: Ipv4Addr, now: u64) -> Room {
         self.forget_the_old(now);
-        self.failures.len() >= MOST_FAILURES && !self.known.contains_key(&ip)
+        let undecided = self.running.values().filter(|has_proof| **has_proof).count();
+        let failed = self.failures.len().saturating_sub(undecided);
+        if self.known.contains_key(&ip) || failed + self.running.len() < MOST_FAILURES {
+            Room::Now
+        } else if failed < MOST_FAILURES {
+            Room::Later
+        } else {
+            Room::None
+        }
+    }
+
+    fn clear(&mut self, ip: Ipv4Addr) {
+        self.held.remove(&ip);
+        self.failures.retain(|(_, failed)| *failed != ip);
+        self.mark_proof(ip, false);
+    }
+
+    fn take_back_a_failure(&mut self, ip: Ipv4Addr) {
+        if let Some(at) = self.failures.iter().rposition(|(_, failed)| *failed == ip) {
+            self.failures.remove(at);
+        }
+        self.mark_proof(ip, false);
+    }
+
+    fn mark_proof(&mut self, ip: Ipv4Addr, is_out: bool) {
+        if let Some(has_proof) = self.running.get_mut(&ip) {
+            *has_proof = is_out;
+        }
     }
 }
 
@@ -78,7 +131,15 @@ impl Holds {
         if is_damaged {
             kept.closed_until = now() + REST_AFTER_DAMAGE;
         }
-        let holds = Holds { store, salt, mark, kept: Mutex::new(kept), saving: tokio::sync::Mutex::default() };
+        let holds = Holds {
+            store,
+            salt,
+            mark,
+            kept: Mutex::new(kept),
+            saving: tokio::sync::Mutex::default(),
+            ended: Notify::new(),
+            waiting: AtomicUsize::new(0),
+        };
         if is_damaged {
             holds.save().await;
         }
@@ -103,6 +164,7 @@ impl Holds {
             };
             kept.held.insert(ip, Hold { until: now() + rest, trouble: Trouble::LoginCut });
             kept.failures.push((now(), ip));
+            kept.mark_proof(ip, true);
             before
         };
         let is_saved = self.save().await;
@@ -112,9 +174,7 @@ impl Holds {
             if let Some(hold) = before.held.get(&ip) {
                 kept.held.insert(ip, hold.clone());
             }
-            if let Some(at) = kept.failures.iter().rposition(|(_, failed)| *failed == ip) {
-                kept.failures.remove(at);
-            }
+            kept.take_back_a_failure(ip);
             if let (Some(known), Some(earlier)) = (kept.known.get_mut(&ip), before.known.get(&ip)) {
                 *known = *earlier;
             }
@@ -141,16 +201,35 @@ impl Holds {
     }
 
     pub async fn welcome(&self, ip: Ipv4Addr) {
-        let is_news = {
-            let mut kept = lock(&self.kept);
-            let before = kept.clone();
-            kept.held.remove(&ip);
-            kept.failures.retain(|(_, failed)| *failed != ip);
+        self.change(|kept| {
+            kept.clear(ip);
             let known = kept.known.entry(ip).or_insert(Known { at: now(), cuts: 0 });
             known.cuts = 0;
             if known.at + DAY <= now() {
                 known.at = now();
             }
+        })
+        .await;
+    }
+
+    pub async fn clear(&self, ip: Ipv4Addr) {
+        self.change(|kept| kept.clear(ip)).await;
+    }
+
+    pub async fn acquit(&self, ip: Ipv4Addr) {
+        self.change(|kept| {
+            if kept.running.get(&ip) == Some(&true) {
+                kept.take_back_a_failure(ip);
+            }
+        })
+        .await;
+    }
+
+    async fn change(&self, change: impl FnOnce(&mut Kept)) {
+        let is_news = {
+            let mut kept = lock(&self.kept);
+            let before = kept.clone();
+            change(&mut kept);
             *kept != before
         };
         if is_news {
@@ -158,8 +237,45 @@ impl Holds {
         }
     }
 
-    pub fn keeps_out(&self, ip: Ipv4Addr) -> bool {
-        lock(&self.kept).keeps_out(ip, now())
+    pub fn knows(&self, ip: Ipv4Addr) -> bool {
+        let mut kept = lock(&self.kept);
+        kept.forget_the_old(now());
+        kept.known.contains_key(&ip)
+    }
+
+    pub fn begin(self: &Arc<Self>, ip: Ipv4Addr) -> Turn {
+        lock(&self.kept).running.insert(ip, false);
+        Turn { holds: self.clone(), ip }
+    }
+
+    pub async fn turn(self: &Arc<Self>, ip: Ipv4Addr) -> Option<Turn> {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let turn = self.wait_for_a_turn(ip).await;
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        turn
+    }
+
+    async fn wait_for_a_turn(self: &Arc<Self>, ip: Ipv4Addr) -> Option<Turn> {
+        loop {
+            let mut ended = std::pin::pin!(self.ended.notified());
+            ended.as_mut().enable();
+            {
+                let mut kept = lock(&self.kept);
+                match kept.has_room_for(ip, now()) {
+                    Room::Now => {
+                        kept.running.insert(ip, false);
+                        return Some(Turn { holds: self.clone(), ip });
+                    }
+                    Room::Later => {}
+                    Room::None => return None,
+                }
+            }
+            ended.await;
+        }
+    }
+
+    pub fn waiting(&self) -> usize {
+        self.waiting.load(Ordering::SeqCst)
     }
 
     pub fn on(&self, ip: Ipv4Addr) -> Option<Trouble> {
@@ -217,6 +333,7 @@ impl Stored {
             held: held.collect::<Option<_>>()?,
             failures: failures.collect::<Option<_>>()?,
             known: known.collect::<Option<_>>()?,
+            running: BTreeMap::new(),
         };
         Some(Stored { salt: salt.to_owned(), mark, kept })
     }
@@ -266,15 +383,31 @@ mod tests {
     #[test]
     fn a_device_counts_as_known_for_thirty_days_only() {
         let (known, new) = (Ipv4Addr::new(192, 0, 2, 1), Ipv4Addr::new(192, 0, 2, 2));
-        let keeps_out = |ip, days| {
+        let room = |ip, days| {
             let now = days * DAY;
             let mut kept = Kept { failures: vec![(now, new); MOST_FAILURES], ..Kept::default() };
             kept.known.insert(known, Known { at: 0, cuts: 0 });
-            kept.keeps_out(ip, now)
+            kept.has_room_for(ip, now)
         };
 
-        assert!(keeps_out(new, 1));
-        assert!(!keeps_out(known, 29));
-        assert!(keeps_out(known, 30));
+        assert_eq!((room(new, 1), room(known, 29), room(known, 30)), (Room::None, Room::Now, Room::None));
+    }
+
+    #[test]
+    fn failed_and_running_logins_share_one_bound() {
+        let ip = |last| Ipv4Addr::new(192, 0, 2, last);
+        let room = |failed: u8, silent: u8, proving: u8| {
+            let failures = (0..failed).chain(100..100 + proving).map(|last| (DAY, ip(last)));
+            let running =
+                (50..50 + silent).map(|last| (ip(last), false)).chain((100..100 + proving).map(|last| (ip(last), true)));
+            let mut kept = Kept { failures: failures.collect(), running: running.collect(), ..Kept::default() };
+            kept.has_room_for(ip(200), DAY)
+        };
+
+        assert_eq!(room(2, 1, 1), Room::Now);
+        for (failed, silent, proving) in [(2, 1, 2), (4, 0, 1), (0, 5, 0), (0, 0, 5)] {
+            assert_eq!(room(failed, silent, proving), Room::Later);
+        }
+        assert_eq!(room(5, 0, 1), Room::None);
     }
 }

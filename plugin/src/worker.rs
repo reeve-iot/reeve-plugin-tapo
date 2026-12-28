@@ -180,6 +180,7 @@ impl Worker {
     }
 
     async fn renewed(&mut self) -> Result<&mut Session, Trouble> {
+        let _turn = self.shared.kept().map(|kept| kept.holds.begin(*self.found.address.ip()));
         let session = self.session.as_mut().ok_or(Trouble::Unreachable)?;
         if let Err(trouble) = session.renew().await {
             return Err(self.hold(trouble).await);

@@ -44,8 +44,8 @@ and resyncs to the holder.
 The holder searches when it starts, every 5 minutes, when the first wait after a failed login ends, after a resync and when a device went offline, with at least 30 seconds
 between two searches. It asks by broadcast on each network interface and each listed address by itself, and listens for 7
 seconds. An answer counts only
-when it comes from a network of this machine, or from the listed address that was asked. A new address is signed in to, at most
-4 at once. **What a device is comes from the device itself after the login, never
+when it comes from a network of this machine, or from the listed address that was asked. Known addresses are signed in to 4 at a time,
+new ones when they have a turn, and one that waits for its turn holds up no other device. **What a device is comes from the device itself after the login, never
 from its announcement**: the MAC address in its device information is its identity, and its list of components tells a plug from a
 strip and a hub.
 
@@ -85,6 +85,7 @@ counts as empty after three readings. The plugin reads as many as 10 pages of 20
 | A device has locked itself | offline, and left alone for an hour |
 | A device refuses the login, answers its proof with an error, or ends a session at once | offline, and left alone for 15 minutes |
 | No answer comes to a proof | offline, and left alone for 15 minutes; a device that signed in before for one minute the first time |
+| Five logins to new addresses are running, or have failed within half an hour | the next new address waits until one of them has ended well |
 | Five logins fail within half an hour | no new address is signed in to for the rest of it; addresses at which a device signed in within the last 30 days go on, also after a restart |
 | The plugin restarts, or another replica takes over | the device is left alone for the rest of the time |
 | The storage cannot be read | no device is signed in to until it can |
@@ -104,7 +105,7 @@ counts as empty after three readings. The plugin reads as many as 10 pages of 20
 | The instance stops during a command | the command fails and says whether it was sent |
 | Reeve does not take a report | a line in the log, once until Reeve takes a report of the device again; the next poll reports again |
 | More than 256 answers to one question | the search is cut off and says so |
-| A device turns out to be a Kasa device after the login | it is left to the plugin TP-Link Kasa and named in the health |
+| A device takes the login and turns out to be a Kasa device, or a new one does not know the questions of a Tapo device | it is left to the plugin TP-Link Kasa and named in the health |
 | A strip names more than 10 sockets, or a hub more than 64 devices | offline with that reason, and asked again after 15 minutes at the latest |
 | A name is longer than 64 characters | the rest of it is left out |
 | More than 128 devices | the others are named in the health |
