@@ -18,10 +18,13 @@ Each release publishes the plugin as the OCI artifact `ghcr.io/reeve-iot/reeve-p
 Reeve publisher key (signer label `reeve`), which Reeve trusts out of the box. It holds the program for `linux-x64` and
 `linux-arm64`, each with its third-party notices.
 
-The plugin asks for one optional permission, `storage`. With it, the plugin remembers the devices it served in the last 30
-days, and reports one that is off when the plugin starts as offline. Everything else works without it.
+The plugin needs the permission `storage`. It remembers there which devices refused a login and must be left alone for a while,
+so that a restart or another replica does not make a device lock itself, and which devices it served in the last 30 days, so
+that one that is off at the start is reported as offline. Without the permission it signs in to no device.
 
-The plugin opens its own connections to the devices, which are not subject to the host's outbound HTTP host list. It never
+The plugin opens its own connections to the devices, which are not subject to the host's outbound HTTP host list. It checks
+each address itself: a device has to be in a network of this machine or in the list of addresses, and loopback, link-local,
+shared (100.64.0.0/10), multicast and reserved addresses are always refused. It uses no proxy, follows no redirect, and never
 connects to the internet.
 
 ## Configuration
@@ -63,7 +66,8 @@ stay the same when the device gets another address or another name. The name is 
 - Setting the brightness, the temperature or the colour of a light also switches it on. A command that switches a light off and
   sets one of them only switches it off.
 - `system_off` turns the frost protection of a radiator valve on, which keeps the target temperature for later.
-- A press reaches Reeve with the next poll. What was pressed while the plugin was not connected to the hub makes no event.
+- A press reaches Reeve with the next poll. After more than 200 presses between two polls the older ones are missing, and the
+  log says so. What was pressed while the plugin was not connected to the hub makes no event.
 - A command succeeds when the device shows the wanted state. When the device accepts a command but keeps another state, the
   command fails and Reeve shows what the device reports.
 
@@ -81,11 +85,15 @@ stay the same when the device gets another address or another name. The name is 
 | it rejected the TP-Link account | Correct the e-mail and the password. They are those of the account the device was set up with, also when the device is shared with another account. |
 | it has locked itself after too many failed logins | Correct the e-mail and the password, and wait an hour. |
 | it refused the login | Turn Third-Party Compatibility off in the Tapo app (Me, Third-Party Services), or off and on again. |
+| the login did not succeed | Check that the device works in the Tapo app. It is asked again after a quarter of an hour. |
+| it is a Kasa device | Use the plugin TP-Link Kasa, and remove the address here. |
+| Grant the permission storage | Grant it on the permissions page of the plugin. |
 | its firmware offers only the old login | Update the firmware in the Tapo app. |
 | No devices found | Enter the addresses of the devices, see [above](#when-broadcasts-do-not-reach-the-devices). |
 
-A device that rejects the account is asked again after half an hour, one that refuses the login after a quarter of an hour, and one
-that locked itself after an hour. Saving the configuration asks at once.
+A device that rejects the account is asked again after half an hour, one that refuses or breaks off the login after a quarter of an
+hour, and one that locked itself after an hour. A restart does not shorten that. After a change of the e-mail or the password
+every device is asked at once.
 
 ## Replicas
 

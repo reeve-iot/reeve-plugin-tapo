@@ -9,7 +9,7 @@
   "permissions": [
     {
       "code": "storage",
-      "required": false
+      "required": true
     }
   ],
   "declared": {

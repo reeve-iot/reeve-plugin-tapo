@@ -19,12 +19,14 @@ Security fixes go into the newest release.
   anyone: it proves to the device that it knows them, and only then exchanges messages. It writes neither to the log nor into
   a message, and it never contacts the internet.
 - The firmware of a device and the option Third-Party Compatibility of the Tapo app decide the login. With the option on, a
-  device uses an older login, and **whoever records it on the network can try out passwords against the recording**, and
-  read the recorded messages once one fits. With the option off, a device with current firmware uses a login that gives
-  a listener nothing to try.
+  device uses an older login, and **anyone who reaches the device on the network can ask it for a hash and try out passwords
+  against it**, as can anyone who records a login, and read recorded messages once a password fits. With the option off, a
+  device with current firmware uses a login that gives a listener nothing to try. Someone who poses as a device can test
+  one password with each login the plugin tries there, which is one in half an hour.
 - Announcements prove nothing. Someone on the network can answer the search and make the plugin try to sign in at their
-  address, also with the older login. Without the password such an answer is refused, and nothing further is sent to it. With
-  **Listed addresses only**, the plugin contacts no other address.
+  address, also with the older login. Without the password such an answer is refused, and nothing further is sent to it. The
+  plugin connects only to addresses in a network of its own machine and to the listed ones; with **Listed addresses only**, to
+  the listed ones alone. It refuses loopback, link-local, shared, multicast and reserved addresses.
 - Whoever knows the account and reaches the devices controls them, and can imitate one towards Reeve.
 
 ## What an operator must do

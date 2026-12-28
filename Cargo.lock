@@ -1812,8 +1812,11 @@ version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "if-addrs",
+ "pbkdf2",
+ "rand 0.10.5",
  "reeve-plugin",
  "serde_json",
+ "sha2 0.11.3",
  "tapo",
  "tapo-simulator",
  "tokio",

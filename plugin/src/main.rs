@@ -1,19 +1,24 @@
+mod addresses;
 mod commands;
 mod config;
 mod devices;
+mod gate;
+mod holds;
 mod memory;
 mod network;
 mod reading;
 mod reporter;
 mod search;
 mod session;
+mod store;
 #[cfg(test)]
 mod tests;
 mod trouble;
 mod worker;
 
 use std::collections::BTreeMap;
-use std::process::ExitCode;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, ExitCode};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -23,7 +28,6 @@ use reeve_plugin::records::{
 use reeve_plugin::{CallHost, Host, Plugin, PluginType, Result, plugin};
 
 use config::Config;
-use memory::Memory;
 use network::Network;
 use reporter::Reporter;
 
@@ -46,8 +50,30 @@ enum Phase {
     Stopped,
 }
 
+const PROXIES: [&str; 4] = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
+
 fn main() -> ExitCode {
+    if let Err(error) = leave_the_proxies_behind() {
+        eprintln!("The plugin cannot start without the proxy of its environment: {error}");
+        return ExitCode::FAILURE;
+    }
     tapo().run()
+}
+
+fn leave_the_proxies_behind() -> std::io::Result<()> {
+    if PROXIES.iter().all(|name| std::env::var_os(name).is_none()) {
+        return Ok(());
+    }
+    let mut arguments = std::env::args_os();
+    let mut again = Command::new(std::env::current_exe()?);
+    if let Some(name) = arguments.next() {
+        again.arg0(name);
+    }
+    again.args(arguments);
+    for name in PROXIES {
+        again.env_remove(name);
+    }
+    Err(again.exec())
 }
 
 fn tapo() -> PluginType<Tapo> {
@@ -117,7 +143,7 @@ impl Tapo {
 
     fn connect(&self, config: &Config) -> Result<Phase> {
         let reporter = Arc::new(Reporter::new(self.host.clone()));
-        let network = Network::start(config.clone(), reporter, Memory::new(self.host.clone()))?;
+        let network = Network::start(config.clone(), reporter, self.host.clone())?;
         Ok(Phase::Connected(Arc::new(network)))
     }
 

@@ -17,10 +17,11 @@ pub enum Model {
     PowerStrip,
     Hub,
     Camera,
+    KasaPlug,
 }
 
 impl Model {
-    pub const ALL: [Model; 10] = [
+    pub const ALL: [Model; 11] = [
         Model::Plug,
         Model::MeteredPlug,
         Model::WallSwitch,
@@ -31,6 +32,7 @@ impl Model {
         Model::PowerStrip,
         Model::Hub,
         Model::Camera,
+        Model::KasaPlug,
     ];
 
     pub fn name(self) -> &'static str {
@@ -45,6 +47,7 @@ impl Model {
             Model::PowerStrip => "P304M",
             Model::Hub => "H100",
             Model::Camera => "C220",
+            Model::KasaPlug => "KP125M",
         }
     }
 
@@ -55,12 +58,13 @@ impl Model {
             Model::WhiteBulb | Model::Bulb | Model::LightStrip => "SMART.TAPOBULB",
             Model::Hub => "SMART.TAPOHUB",
             Model::Camera => "SMART.IPCAMERA",
+            Model::KasaPlug => "SMART.KASAPLUG",
         }
     }
 
     fn components(self) -> &'static [&'static str] {
         match self {
-            Model::Plug | Model::WallSwitch | Model::Camera => &["device"],
+            Model::Plug | Model::WallSwitch | Model::Camera | Model::KasaPlug => &["device"],
             Model::MeteredPlug => &["device", "energy_monitoring"],
             Model::Dimmer | Model::WhiteBulb => &["device", "brightness"],
             Model::Bulb | Model::LightStrip => &["device", "brightness", "color", "color_temperature"],
@@ -201,7 +205,9 @@ impl Face {
             "get_energy_usage" if self.model == Model::PowerStrip => Ok(self.usage.clone()),
             "get_trigger_logs" if self.refuses_logs_of.as_ref() != Some(&self.children[index]["device_id"]) => {
                 let size = params["page_size"].as_u64().unwrap_or(0) as usize;
-                let logs: Vec<Value> = self.logs.iter().rev().take(size).cloned().collect();
+                let start = params["start_id"].as_u64().filter(|start| *start > 0).unwrap_or(u64::MAX);
+                let is_wanted = |log: &&Value| log["id"].as_u64().is_some_and(|id| id <= start);
+                let logs: Vec<Value> = self.logs.iter().rev().filter(is_wanted).take(size).cloned().collect();
                 let newest = logs.first().map_or(json!(0), |log| log["id"].clone());
                 Ok(json!({"start_id": newest, "sum": self.logs.len(), "logs": logs}))
             }

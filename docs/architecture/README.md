@@ -28,7 +28,11 @@ plugin links the host's library `libreeve.so.1`, which Reeve puts beside the pro
 | `commands` | a command of Reeve as a change to a device, and whether a reading shows it |
 | `devices` | a reading as a device of Reeve |
 | `reporter` | reports to the host, each description only when it changes |
+| `gate` | the only way to a device: passes the requests of the crate on to it, and its answers back within bounds |
+| `addresses` | which addresses can be a device |
+| `holds` | which devices are left alone after a failed login, in the storage of the host |
 | `memory` | the devices served in the last 30 days, in the storage of the host |
+| `store` | reads and writes what `holds` and `memory` keep |
 | `trouble` | why a device cannot be used, in words, and how long it is left alone |
 
 ## Connection model
@@ -39,7 +43,9 @@ and resyncs to the holder.
 
 The holder searches when it starts, every 5 minutes, after a resync and when a device went offline, with at least 30 seconds
 between two searches. It asks by broadcast on each network interface and each listed address by itself, and listens for 7
-seconds. A new address is signed in to, at most 8 at once. **What a device is comes from the device itself after the login, never
+seconds. An answer counts only
+when it comes from a network of this machine, or from the listed address that was asked. A new address is signed in to, at most
+8 at once. **What a device is comes from the device itself after the login, never
 from its announcement**: the MAC address in its device information is its identity, and its list of components tells a plug from a
 strip and a hub.
 
@@ -50,6 +56,10 @@ which they came.
 A device that comes back at another address is found by the search, and its worker goes on with the new session. When another device
 answers at the address of a worker, it becomes a device of its own.
 
+The crate `tapo` never connects to a device itself. Each session has a gate, a listener on the loopback interface that passes
+one request at a time on to the one device of the session. It ends an answer after 1 MiB, treats a redirect as an error, and
+notes when a login has sent its proof.
+
 ## State and commands
 
 The state in Reeve comes only from what a device reports. A command is checked in full before anything is sent. It is sent
@@ -59,7 +69,8 @@ temperature within 50 K and a hue or saturation within 1 count as shown. A chang
 temperature of a radiator valve, is sent in parts, and a failure says how many parts were carried out.
 
 A button behind a hub keeps a log of its presses with rising numbers. The first reading only notes the highest number; later
-entries become events.
+entries become events. It reads as many as 10 pages of 20 entries, leaves out an entry it does not know, and never reports one
+twice, also when the log was empty in between.
 
 ## Failure handling
 
@@ -69,7 +80,10 @@ entries become events.
 | A device ends the session | one new login, then the request is repeated |
 | The account is rejected | offline, and left alone for 30 minutes |
 | A device has locked itself | offline, and left alone for an hour |
-| A device refuses the login, or offers one that is not supported | offline, and left alone for 15 minutes |
+| A device refuses the login, breaks it off after the plugin sent its proof, or ends a session at once | offline, and left alone for 15 minutes |
+| The plugin restarts, or another replica takes over | the device is left alone for the rest of the time |
+| The storage cannot be read | no device is signed in to until it can |
+| A device sends an answer without an end, or a redirect | the answer is cut off, and counts as none |
 | A device becomes offline | a line in the log, once for each reason; the plugin searches for it |
 | A device behind a hub does not answer the hub | that device is offline, the others are not |
 | A device behind a hub is removed | it is offline |
@@ -85,8 +99,9 @@ entries become events.
 ## Rules for contributors
 
 - The e-mail and the password live in `Account`, whose debug output hides them. No message and no log line contains them.
-- A failed login puts a hold on the address. Every new way to sign in asks for the hold first and keeps to one login at a time;
-  devices lock themselves after a number of failed ones.
+- A failed login puts a hold on the address, which outlives the process. Every login goes through `Shared::sign_in` or
+  `Worker::renewed`, and keeps to one at a time; devices lock themselves after a number of failed ones.
+- Nothing connects to a device except the gate, and to no address that `may_be_a_device` refuses.
 - Nothing about a device is taken from an announcement except its address and the first guess at its kind.
 - The simulator shares no code with the plugin.
 - `reeve-plugin.json` carries the `declared` section, written by hand. Its configuration fields and the names that

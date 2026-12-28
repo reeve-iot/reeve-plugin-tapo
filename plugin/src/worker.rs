@@ -1,11 +1,12 @@
-use std::net::{IpAddr, Ipv4Addr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reeve_plugin::records::DeviceCommand;
 use reeve_plugin::{Error, Result, codes};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::commands::Change;
@@ -18,7 +19,7 @@ use crate::session::Session;
 use crate::trouble::Trouble;
 
 const QUEUE: usize = 32;
-const NOWHERE: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+const NOWHERE: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
 const MISSES_BEFORE_OFFLINE: u32 = 2;
 const CONFIRMING_READS: usize = 6;
 const LONGEST_RETRY: Duration = Duration::from_secs(5 * 60);
@@ -37,12 +38,32 @@ pub enum Order {
     Poll,
     Session(Box<Session>, Found),
     Found(Found),
-    Command { source_id: String, command: DeviceCommand, begun: Arc<AtomicBool>, reply: oneshot::Sender<Result<()>> },
+    Command { source_id: String, command: DeviceCommand, turn: Arc<Turn>, reply: SyncSender<Result<()>> },
+}
+
+#[derive(Default)]
+pub struct Turn(AtomicU8);
+
+impl Turn {
+    const WAITING: u8 = 0;
+    const BEGUN: u8 = 1;
+    const GIVEN_UP: u8 = 2;
+
+    fn begin(&self) -> bool {
+        self.0.compare_exchange(Self::WAITING, Self::BEGUN, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    }
+
+    pub fn give_up(&self) -> bool {
+        match self.0.compare_exchange(Self::WAITING, Self::GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => true,
+            Err(turn) => turn == Self::GIVEN_UP,
+        }
+    }
 }
 
 pub struct Status {
     pub name: String,
-    pub ip: IpAddr,
+    pub ip: Ipv4Addr,
     pub sources: Vec<(String, String)>,
     pub trouble: Option<Trouble>,
 }
@@ -60,7 +81,7 @@ pub struct Worker {
 impl Worker {
     pub fn start(shared: Arc<Shared>, session: Session, found: Found) -> (mpsc::Sender<Order>, Arc<Mutex<Status>>) {
         let (orders, inbox) = mpsc::channel(QUEUE);
-        let status = Status { name: session.name.clone(), ip: found.ip, sources: Vec::new(), trouble: None };
+        let status = Status { name: session.name.clone(), ip: *found.address.ip(), sources: Vec::new(), trouble: None };
         let status = Arc::new(Mutex::new(status));
         let worker = Worker {
             shared,
@@ -78,32 +99,30 @@ impl Worker {
     async fn run(mut self, mut inbox: mpsc::Receiver<Order>) {
         let mut next = Instant::now();
         loop {
-            let order = match tokio::time::timeout_at(next, inbox.recv()).await {
-                Ok(Some(order)) => order,
+            let (order, is_due) = match tokio::time::timeout_at(next, inbox.recv()).await {
+                Ok(Some(order)) => (order, false),
                 Ok(None) => return,
-                Err(_) => Order::Poll,
+                Err(_) => (Order::Poll, true),
             };
             match order {
                 Order::Session(session, found) => {
                     if self.session.is_none() {
                         self.found = found;
                         self.session = Some(*session);
-                        lock(&self.status).ip = self.found.ip;
+                        lock(&self.status).ip = *self.found.address.ip();
                     }
                 }
-                Order::Command { source_id, command, begun, reply } => {
-                    if !reply.is_closed() {
-                        let outcome = self.carry_out(&source_id, &command, &begun).await;
-                        let _ = reply.send(outcome);
-                    }
+                Order::Command { source_id, command, turn, reply } => {
+                    let _ = reply.send(self.carry_out(&source_id, &command, &turn).await);
                     continue;
                 }
                 Order::Found(found) => {
-                    if self.session.is_some() || self.found.ip != found.ip {
+                    if self.session.is_some() || self.found.address.ip() != found.address.ip() {
                         continue;
                     }
                     self.found = found;
                 }
+                Order::Poll if self.session.is_none() && !is_due => continue,
                 Order::Poll => {}
             }
             next = Instant::now() + self.poll().await;
@@ -119,16 +138,13 @@ impl Worker {
 
     async fn read_all(&mut self) -> Result<(), Trouble> {
         if self.session.is_none() {
-            if self.found.ip == NOWHERE {
+            if self.found.address == NOWHERE {
                 return Err(Trouble::Unreachable);
             }
-            if let Some(trouble) = self.shared.holds.on(self.found.ip) {
-                return Err(trouble);
-            }
-            let session = Session::open(&self.shared.config.account, &self.found.address, self.found.kind).await?;
+            let session = self.shared.sign_in(&self.found).await?;
             if session.mac != self.mac {
-                lock(&self.status).ip = NOWHERE;
-                let found = Found { ip: NOWHERE, ..self.found.clone() };
+                lock(&self.status).ip = *NOWHERE.ip();
+                let found = Found { address: NOWHERE, ..self.found.clone() };
                 let _ = self.shared.admit(session, &std::mem::replace(&mut self.found, found));
                 return Err(Trouble::Unreachable);
             }
@@ -137,8 +153,14 @@ impl Worker {
         let readings = self.read(true).await?;
         self.publish(readings).await;
         let session = self.session.as_mut().ok_or(Trouble::Unknown)?;
-        for press in session.presses(&self.readings).await {
-            self.shared.reporter.pressed(&press).await;
+        let found = session.presses(&self.readings).await;
+        for press in &found.presses {
+            self.shared.reporter.pressed(press).await;
+        }
+        for name in found.missed_of {
+            self.shared
+                .reporter
+                .warning(format!("{name}: it was used so often since the last look that older presses are missing."));
         }
         Ok(())
     }
@@ -146,7 +168,10 @@ impl Worker {
     async fn read(&mut self, with_meters: bool) -> Result<Vec<Reading>, Trouble> {
         let session = self.session.as_mut().ok_or(Trouble::Unreachable)?;
         match session.read(with_meters).await {
-            Err(Trouble::SessionEnded) => self.renewed().await?.read(with_meters).await,
+            Err(Trouble::SessionEnded) => match self.renewed().await?.read(with_meters).await {
+                Err(Trouble::SessionEnded) => Err(self.hold(Trouble::LoginFailed).await),
+                outcome => outcome,
+            },
             outcome => outcome,
         }
     }
@@ -154,12 +179,19 @@ impl Worker {
     async fn renewed(&mut self) -> Result<&mut Session, Trouble> {
         let session = self.session.as_mut().ok_or(Trouble::Unreachable)?;
         if let Err(trouble) = session.renew().await {
-            if trouble.hold().is_some() {
-                self.miss(trouble.clone()).await;
-            }
-            return Err(trouble);
+            return Err(self.hold(trouble).await);
         }
         self.session.as_mut().ok_or(Trouble::Unreachable)
+    }
+
+    async fn hold(&mut self, trouble: Trouble) -> Trouble {
+        if trouble.hold().is_some() {
+            if let Some(kept) = self.shared.kept() {
+                kept.holds.put(*self.found.address.ip(), &trouble).await;
+            }
+            self.miss(trouble.clone()).await;
+        }
+        trouble
     }
 
     async fn publish(&mut self, readings: Vec<Reading>) {
@@ -180,12 +212,13 @@ impl Worker {
         for reading in &self.readings {
             self.shared.reporter.report(reading).await;
         }
-        self.shared.memory.remember(&sources).await;
+        if let Some(kept) = self.shared.kept() {
+            kept.memory.remember(&sources).await;
+        }
     }
 
     async fn miss(&mut self, trouble: Trouble) -> Duration {
         self.misses = self.misses.saturating_add(1);
-        self.shared.holds.put(self.found.ip, &trouble);
         if trouble.hold().is_some() || self.misses >= MISSES_BEFORE_OFFLINE {
             self.session = None;
             let is_news = lock(&self.status).trouble.replace(trouble.clone()) != Some(trouble.clone());
@@ -199,10 +232,11 @@ impl Worker {
             }
         }
         let retry = FIRST_RETRY * 2_u32.saturating_pow(self.misses.saturating_sub(1).min(10));
-        trouble.hold().unwrap_or(retry.min(LONGEST_RETRY))
+        let rest = self.shared.kept().and_then(|kept| kept.holds.rest(*self.found.address.ip()));
+        rest.or(trouble.hold()).unwrap_or(retry.min(LONGEST_RETRY))
     }
 
-    async fn carry_out(&mut self, source_id: &str, command: &DeviceCommand, begun: &AtomicBool) -> Result<()> {
+    async fn carry_out(&mut self, source_id: &str, command: &DeviceCommand, turn: &Turn) -> Result<()> {
         let not_sent = |reason: String| Error::coded(codes::INVALID_OPERATION, format!("{reason} The command was not sent."));
         let reading = self.readings.iter().find(|reading| devices::source_id(&reading.id) == source_id).cloned();
         let reading = reading.ok_or_else(|| not_sent("The device is not known.".to_owned()))?;
@@ -213,7 +247,9 @@ impl Worker {
         let Some(session) = self.session.as_mut() else {
             return Err(not_sent(format!("{} is offline.", reading.name)));
         };
-        begun.store(true, Ordering::SeqCst);
+        if !turn.begin() {
+            return Err(not_sent("The command was given up.".to_owned()));
+        }
         let mut sent = session.send(&change, &reading).await;
         if let Err((0, Trouble::SessionEnded)) = sent {
             let session = self.renewed().await.map_err(|trouble| not_sent(format!("{}: {trouble}.", reading.name)))?;

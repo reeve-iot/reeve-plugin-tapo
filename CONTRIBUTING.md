@@ -49,6 +49,7 @@ The tests run against simulated devices on Linux: each one gets an address of it
   version of the plugin.
 - `tools/third-party-notices/about.hbs` lists the notices that crates carry only inside source files. When a crate is
   added or moved to another version, search its sources for new ones.
+- `plugin/src/gate.rs` recognises a proof by the path or the method of the request, as the crate `tapo` sends them.
 - The login in `simulator/src/login/` and `simulator/src/http.rs` comes from the tests of the crate `tapo`. When the crate
   moves to another version, compare them with its tests, and name the new version in their headers.
 - `executable` in `reeve-plugin.json` is the name of the package in `plugin/`.

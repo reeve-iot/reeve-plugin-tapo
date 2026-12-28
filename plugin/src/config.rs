@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::net::Ipv4Addr;
 use std::time::Duration;
+
+use crate::addresses::may_be_a_device;
 
 const EMAIL: &str = "email";
 const PASSWORD: &str = "password";
@@ -49,7 +50,7 @@ impl Config {
         let addresses: Vec<String> =
             field(ADDRESSES).split(',').map(str::trim).filter(|address| !address.is_empty()).map(str::to_owned).collect();
         if let Some(address) = addresses.iter().find(|address| !is_address(address)) {
-            return Err(format!("{ADDRESSES}: '{address}' is not an address such as 192.0.2.30."));
+            return Err(format!("{ADDRESSES}: '{address}' is not the address of a device, such as 192.0.2.30."));
         }
         if addresses.len() > MOST_ADDRESSES {
             return Err(format!("{ADDRESSES} takes at most {MOST_ADDRESSES} addresses."));
@@ -71,11 +72,7 @@ impl Config {
 fn is_address(address: &str) -> bool {
     let last = address.rsplit('.').next().unwrap_or(address);
     let looks_like_a_number = last.to_ascii_lowercase().starts_with("0x") || last.chars().all(|c| c.is_ascii_digit());
-    if looks_like_a_number {
-        address.parse::<Ipv4Addr>().is_ok_and(|ip| !ip.is_multicast() && !ip.is_broadcast() && !ip.is_unspecified())
-    } else {
-        address.split('.').all(is_label)
-    }
+    if looks_like_a_number { address.parse().is_ok_and(may_be_a_device) } else { address.split('.').all(is_label) }
 }
 
 fn is_label(label: &str) -> bool {
@@ -119,6 +116,9 @@ mod tests {
             (DISCOVERY, "listed"),
             (ADDRESSES, "0x7f.0.0.1"),
             (ADDRESSES, "224.0.0.1"),
+            (ADDRESSES, "127.0.0.1"),
+            (ADDRESSES, "169.254.169.254"),
+            (ADDRESSES, "::ffff:192.0.2.30"),
             (ADDRESSES, "http://192.0.2.30"),
             (POLL_SECONDS, "soon"),
             (POLL_SECONDS, "3601"),

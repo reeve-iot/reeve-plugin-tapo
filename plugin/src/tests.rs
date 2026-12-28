@@ -1,6 +1,8 @@
-use std::net::Ipv4Addr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -10,7 +12,7 @@ use reeve_plugin::{Error, Result, codes};
 use serde_json::{Value, json};
 use tapo_simulator::{Login, Model, Obedience, Options, Simulator};
 
-use crate::tapo;
+use crate::{leave_the_proxies_behind, tapo};
 
 const EMAIL: &str = "Owner@example.com";
 const PASSWORD: &str = "correct horse";
@@ -22,7 +24,13 @@ fn plugin() -> Harness {
     plugin_that_may_connect(Arc::new(AtomicBool::new(true)))
 }
 
+type Stored = Arc<Mutex<BTreeMap<String, String>>>;
+
 fn plugin_that_may_connect(may: Arc<AtomicBool>) -> Harness {
+    plugin_that_remembers(may, Stored::default())
+}
+
+fn plugin_that_remembers(may: Arc<AtomicBool>, stored: Stored) -> Harness {
     let harness = Harness::new(tapo());
     for operation in ["connection.acquire", "connection.is_owned"] {
         let may = may.clone();
@@ -34,7 +42,16 @@ fn plugin_that_may_connect(may: Arc<AtomicBool>) -> Harness {
             "deviceTypes": [], "services": [], "instanceId": "00000000-0000-0000-0000-000000000001",
         }))
     });
-    harness.answer("storage.read.open", |_: Value| Ok(json!({"found": false, "data": "", "end": true})));
+    let kept = stored.clone();
+    harness.answer("storage.read.open", move |request: Value| {
+        let kept = kept.lock().unwrap().get(request["key"].as_str().unwrap()).cloned();
+        Ok(json!({"found": kept.is_some(), "data": kept.unwrap_or_default(), "end": true}))
+    });
+    harness.answer("storage.put", move |request: Value| {
+        let text = |name: &str| request[name].as_str().unwrap().to_owned();
+        stored.lock().unwrap().insert(text("key"), text("data"));
+        Ok(json!(null))
+    });
     harness
 }
 
@@ -563,8 +580,9 @@ fn a_device_served_before_that_is_off_at_the_start_is_offline() {
     device.power_off();
     let harness = plugin();
     let stored = json!({"5c628b010203": {"name": "Desk", "day": 9_999_999}, "5c628b010299": {"name": "Old", "day": 1}});
-    harness.answer("storage.read.open", move |_: Value| {
-        Ok(json!({"found": true, "data": STANDARD.encode(stored.to_string()), "end": true}))
+    harness.answer("storage.read.open", move |request: Value| {
+        let is_served = request["key"].as_str().unwrap().starts_with("served/");
+        Ok(json!({"found": is_served, "data": STANDARD.encode(stored.to_string()), "end": true}))
     });
     let instance = harness.create(configured(&[&device]));
     instance.start().unwrap();
@@ -574,23 +592,22 @@ fn a_device_served_before_that_is_off_at_the_start_is_offline() {
 
     device.power_on().unwrap();
     availability(&harness, ID, true);
-    let kept = wait(&harness, "storage.put", |_| true);
+    let kept = wait(&harness, "storage.put", |request| request["key"].as_str().unwrap().starts_with("served/"));
     let kept = STANDARD.decode(kept["data"].as_str().unwrap()).unwrap();
     assert_eq!(serde_json::from_slice::<Value>(&kept).unwrap().as_object().unwrap().len(), 1);
 }
 
 #[test]
-fn without_the_storage_permission_everything_else_works() {
+fn without_the_storage_permission_no_device_is_signed_in_to() {
     let device = simulate(Model::Plug);
     let harness = plugin();
     harness.answer("storage.read.open", |_: Value| Err::<Value, _>(Error::coded(codes::PERMISSION_DENIED, "no")));
     let instance = harness.create(configured(&[&device]));
     instance.start().unwrap();
-    state(&harness, ID, |_| true);
 
-    switch_socket(&instance, true).unwrap();
+    let (status, _) = wait_health(&instance, "Grant the permission storage");
 
-    assert!(harness.asked::<Value>("storage.put").is_empty());
+    assert_eq!((status.as_str(), device.login_attempts()), ("Degraded", 0));
 }
 
 #[test]
@@ -755,4 +772,322 @@ fn a_button_without_a_log_costs_the_others_no_press() {
 
     let pressed = wait(&harness, "device.event", |_| true);
     assert_eq!(pressed["sourceId"], BUTTON);
+}
+
+fn announcement(port: u16) -> Vec<u8> {
+    let scheme = json!({"encrypt_type": "KLAP", "http_port": port, "is_support_https": false, "lv": 2});
+    let result = json!({
+        "device_id": "0", "device_model": "P100(EU)", "device_type": "SMART.TAPOPLUG", "factory_default": false,
+        "mac": MAC, "mgt_encrypt_schm": scheme,
+    });
+    [vec![0; 16], json!({"error_code": 0, "result": result}).to_string().into_bytes()].concat()
+}
+
+fn announce(asked: Ipv4Addr, answers_from: Ipv4Addr, port: u16) {
+    let asked = UdpSocket::bind((asked, 20002)).unwrap();
+    let answering = UdpSocket::bind((answers_from, 0)).unwrap();
+    std::thread::spawn(move || {
+        while let Ok((_, from)) = asked.recv_from(&mut [0; 2048]) {
+            let _ = answering.send_to(&announcement(port), from);
+        }
+    });
+}
+
+struct Host {
+    port: u16,
+    visits: Arc<AtomicUsize>,
+}
+
+impl Host {
+    fn start(address: Ipv4Addr, answer: impl Fn(&mut TcpStream) + Send + 'static) -> Host {
+        Host::start_at(address, 0, answer)
+    }
+
+    fn start_at(address: Ipv4Addr, port: u16, answer: impl Fn(&mut TcpStream) + Send + 'static) -> Host {
+        let listener = TcpListener::bind((address, port)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let visits = Arc::new(AtomicUsize::new(0));
+        let counted = visits.clone();
+        std::thread::spawn(move || {
+            for mut visitor in listener.incoming().flatten() {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = visitor.read(&mut [0; 4096]);
+                answer(&mut visitor);
+            }
+        });
+        Host { port, visits }
+    }
+
+    fn visits(&self) -> usize {
+        self.visits.load(Ordering::SeqCst)
+    }
+}
+
+fn listed(addresses: &[Ipv4Addr]) -> Value {
+    let addresses: Vec<String> = addresses.iter().map(ToString::to_string).collect();
+    json!({"email": EMAIL, "password": PASSWORD, "discovery": "listed", "addresses": addresses.join(",")})
+}
+
+#[test]
+fn an_endless_answer_is_cut_off() {
+    let sent = Arc::new(AtomicUsize::new(0));
+    let (address, counted) = (address(), sent.clone());
+    let host = Host::start(address, move |visitor| {
+        let _ = visitor.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+        let block = [b"10000\r\n".as_slice(), &[b' '; 0x10000], b"\r\n"].concat();
+        while visitor.write_all(&block).is_ok() {
+            counted.fetch_add(block.len(), Ordering::SeqCst);
+        }
+    });
+    announce(address, address, host.port);
+    let harness = plugin();
+    let instance = harness.create(listed(&[address]));
+    instance.start().unwrap();
+
+    wait_health(&instance, &address.to_string());
+
+    let sent = sent.load(Ordering::SeqCst);
+    assert!(host.visits() > 0 && sent < 64 << 20, "{sent} bytes were taken");
+}
+
+#[test]
+fn a_redirect_is_not_followed() {
+    for status in ["302 Found", "307 Temporary Redirect", "103 Early Hints"] {
+        let (address, trap_address) = (address(), address());
+        let trap = Host::start(trap_address, |_| {});
+        let trap_port = trap.port;
+        let host = Host::start(address, move |visitor| {
+            let target = format!("http://{trap_address}:{trap_port}/internal/admin");
+            let _ = write!(visitor, "HTTP/1.1 {status}\r\nLocation: {target}\r\nContent-Length: 0\r\n\r\n");
+        });
+        announce(address, address, host.port);
+        let harness = plugin();
+        let instance = harness.create(listed(&[address]));
+        instance.start().unwrap();
+
+        wait_health(&instance, &address.to_string());
+
+        assert!(host.visits() > 0);
+        assert_eq!(trap.visits(), 0, "{status}");
+        instance.stop().unwrap();
+    }
+}
+
+#[test]
+fn an_answer_from_another_address_is_ignored() {
+    let (asked, answering) = (address(), address());
+    let host = Host::start(answering, |_| {});
+    announce(asked, answering, host.port);
+    let harness = plugin();
+    let instance = harness.create(listed(&[asked]));
+    instance.start().unwrap();
+
+    let (_, message) = wait_health(&instance, &asked.to_string());
+
+    assert!(!message.contains(&answering.to_string()), "{message}");
+    assert_eq!(host.visits(), 0);
+}
+
+#[test]
+fn a_failed_login_is_remembered_over_restarts_and_by_the_other_replicas() {
+    let device = simulate(Model::Plug);
+    let stored = Stored::default();
+    let start = |password: &str, message: &str| {
+        let harness = plugin_that_remembers(Arc::new(AtomicBool::new(true)), stored.clone());
+        let mut fields = configured(&[&device]);
+        fields["password"] = json!(password);
+        let instance = harness.create(fields);
+        instance.start().unwrap();
+        wait_health(&instance, message);
+        instance.stop().unwrap();
+    };
+    for _ in 0..5 {
+        start("wrong", "rejected the TP-Link account");
+    }
+    assert_eq!(device.login_attempts(), 1);
+
+    start(PASSWORD, "1 device.");
+
+    assert!(!format!("{:?}", stored.lock().unwrap()).contains(PASSWORD));
+}
+
+#[test]
+fn a_login_that_fails_after_the_proof_is_not_repeated() {
+    for login in [Login::Klap, Login::Tpap] {
+        let device = simulate_with(Model::Plug, |options| options.login = login);
+        device.refuse_proofs(true);
+        let harness = plugin();
+        let instance = harness.create(configured(&[&device]));
+        instance.start().unwrap();
+        wait_health(&instance, &device.address().to_string());
+
+        searches(&harness, &instance, &device, 4);
+
+        assert_eq!(device.login_attempts(), 1, "{login:?}");
+        instance.stop().unwrap();
+    }
+}
+
+#[test]
+fn a_known_device_that_ends_every_session_is_left_alone() {
+    for login in [Login::Klap, Login::Tpap] {
+        let device = simulate_with(Model::Plug, |options| options.login = login);
+        let harness = plugin();
+        let instance = harness.create(configured(&[&device]));
+        instance.start().unwrap();
+        state(&harness, ID, |_| true);
+        let attempts = device.login_attempts();
+
+        device.end_every_session();
+        availability(&harness, ID, false);
+        searches(&harness, &instance, &device, 4);
+
+        assert_eq!(device.login_attempts(), attempts + 1, "{login:?}");
+        instance.stop().unwrap();
+    }
+}
+
+fn press(id: u64, event: &str) -> Value {
+    json!({"id": id, "timestamp": 1_800_000_000 + id, "eventId": "x", "event": event})
+}
+
+fn events(harness: &Harness) -> Vec<Value> {
+    harness.asked::<Value>("device.event").iter().map(|request| request["event"]["occurredAtUtc"].clone()).collect()
+}
+
+fn log_reads(hub: &Simulator) -> usize {
+    hub.requests().iter().filter(|request| request.contains("get_trigger_logs")).count()
+}
+
+fn wait_for_another_look(hub: &Simulator) {
+    let seen = log_reads(hub);
+    wait_until("the log is read again", || log_reads(hub) >= seen + 2);
+}
+
+#[test]
+fn old_presses_are_not_replayed_after_an_empty_log() {
+    let hub = simulate(Model::Hub);
+    let old: Vec<Value> = (1..=20).map(|id| press(id, "singleClick")).collect();
+    hub.face().logs = old.clone();
+    let harness = plugin();
+    let instance = harness.create(configured(&[&hub]));
+    instance.start().unwrap();
+    wait_until("the log is read", || log_reads(&hub) > 0);
+
+    hub.face().logs.clear();
+    wait_for_another_look(&hub);
+    hub.face().logs = old;
+    wait_for_another_look(&hub);
+    hub.face().logs.push(press(21, "doubleClick"));
+
+    let event = wait(&harness, "device.event", |_| true);
+    assert_eq!(event["event"]["eventType"], "button.doubleClick");
+    assert_eq!(events(&harness).len(), 1);
+}
+
+#[test]
+fn every_press_of_a_busy_button_arrives() {
+    let hub = simulate(Model::Hub);
+    hub.face().logs.push(press(1, "singleClick"));
+    let harness = plugin();
+    let instance = harness.create(configured(&[&hub]));
+    instance.start().unwrap();
+    wait_until("the log is read", || log_reads(&hub) > 0);
+
+    hub.face().logs.extend((2..=51).map(|id| press(id, "singleClick")));
+    wait_until("all presses arrive", || events(&harness).len() >= 50);
+    assert_eq!(events(&harness).len(), 50);
+
+    hub.face().logs.extend((52..=400).map(|id| press(id, "singleClick")));
+    wait_until("the missed presses are named", || format!("{:?}", harness.log()).contains("older presses are missing"));
+    assert_eq!(events(&harness).len(), 250);
+}
+
+#[test]
+fn an_unknown_entry_costs_only_itself() {
+    let hub = simulate(Model::Hub);
+    hub.face().logs.push(press(1, "singleClick"));
+    let harness = plugin();
+    let instance = harness.create(configured(&[&hub]));
+    instance.start().unwrap();
+    wait_until("the log is read", || log_reads(&hub) > 0);
+
+    hub.face().logs.extend([press(4, "singleClick"), press(6, "tripleClick")]);
+    wait_until("the press below arrives", || events(&harness).len() == 1);
+    hub.face().logs.extend([press(9, "singleClick"), press(10, "swipe"), press(12, "doubleClick")]);
+    wait_until("the presses around arrive", || events(&harness).len() >= 3);
+
+    assert_eq!(events(&harness), ["2027-01-15T08:00:04Z", "2027-01-15T08:00:09Z", "2027-01-15T08:00:12Z"]);
+}
+
+#[test]
+fn a_typed_address_of_another_kind_of_device_is_named_and_left_alone() {
+    let camera = simulate(Model::Camera);
+    let kasa = simulate(Model::KasaPlug);
+    let harness = plugin();
+    let instance = harness.create(configured(&[&camera, &kasa]));
+    instance.start().unwrap();
+
+    wait_health(&instance, "it is a C220(EU)");
+    wait_health(&instance, "use the plugin TP-Link Kasa");
+
+    assert_eq!((camera.login_attempts(), kasa.login_attempts()), (0, 0));
+    assert!(camera.requests().is_empty() && kasa.requests().is_empty());
+}
+
+#[test]
+fn a_name_that_leads_to_this_machine_is_refused() {
+    let harness = plugin();
+    let mut fields = listed(&[]);
+    fields["addresses"] = json!("localhost");
+    let instance = harness.create(fields);
+    instance.start().unwrap();
+
+    wait_health(&instance, "localhost: this is an address that no device can have");
+}
+
+#[test]
+fn no_request_goes_to_the_proxy_of_the_environment() {
+    const CHILD: &str = "TAPO_TEST_WITH_A_PROXY";
+    if std::env::var_os(CHILD).is_none() {
+        let proxy = Host::start(Ipv4Addr::LOCALHOST, |_| {});
+        let name = "tests::no_request_goes_to_the_proxy_of_the_environment";
+        let address = format!("http://127.0.0.1:{}", proxy.port);
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", name]).env(CHILD, "1").env("HTTP_PROXY", &address).env("all_proxy", &address);
+        let child = child.env_remove("NO_PROXY").env_remove("no_proxy").status().unwrap();
+        assert!(child.success());
+        assert_eq!(proxy.visits(), 0);
+        return;
+    }
+    leave_the_proxies_behind().unwrap();
+    let device = simulate(Model::Plug);
+    let harness = plugin();
+    let instance = harness.create(configured(&[&device]));
+    instance.start().unwrap();
+
+    state(&harness, ID, |_| true);
+}
+
+#[test]
+fn a_resync_does_not_hurry_the_next_login() {
+    let gone = simulate(Model::Plug);
+    let other = simulate_with(Model::Plug, |options| options.mac = "5C-62-8B-01-02-04".into());
+    let harness = plugin();
+    let instance = harness.create(configured(&[&gone, &other]));
+    instance.start().unwrap();
+    state(&harness, ID, |_| true);
+    state(&harness, "tapo-5c628b010204", |_| true);
+    gone.power_off();
+    availability(&harness, ID, false);
+    let broken = Host::start_at(gone.address(), gone.port(), |_| {});
+    wait_until("a login is tried", || broken.visits() > 0);
+    let (visits, polls) = (broken.visits(), other.requests().len());
+
+    wait_until("many resyncs reach the devices", || {
+        poll(&instance);
+        other.requests().len() > polls + 200
+    });
+
+    assert!(broken.visits() - visits < 30, "{} logins", broken.visits() - visits);
 }

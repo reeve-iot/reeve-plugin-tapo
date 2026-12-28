@@ -27,7 +27,7 @@ Behind a hub, such as the H100, each device appears on its own:
 | Temperature and humidity sensors T310 and T315 | sensor |
 | Radiator valve KE100 | thermostat |
 | Buttons S200B and S200D | button whose presses and turns are events |
-| Wall switches S210 and S220 | switch |
+| Wall switch S210 | switch |
 
 ## Requirements
 
@@ -51,11 +51,11 @@ With Rust installed through `rustup`, on Linux:
 
 ```bash
 cargo build -p tapo-simulator
-sudo target/debug/tapo-simulator P110@127.0.0.2 H100@127.0.0.3
+sudo target/debug/tapo-simulator P110@192.0.2.40
 ```
 
-This plays a plug and a hub with sensors. An instance on the same machine finds them with the e-mail `tapo@example.com`, the
-password `simulator` and the addresses `127.0.0.2, 127.0.0.3`.
+This plays a plug at an address of the machine it runs on. An instance on another machine of the network finds it with the
+e-mail `tapo@example.com` and the password `simulator`. `H100` in place of `P110` plays a hub with sensors.
 
 ## Documentation
 

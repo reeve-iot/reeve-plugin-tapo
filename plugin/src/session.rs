@@ -4,19 +4,25 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tapo::requests::TemperatureUnitKE100;
-use tapo::responses::S200Event;
+use tapo::responses::{S200Event, TriggerLog};
 use tapo::{
     ApiClient, DeviceType, Error, HandlerExt, HubHandler, PlugEnergyMonitoringHandler, PowerStripEnergyMonitoringHandler,
 };
 
 use crate::commands::Change;
 use crate::config::Account;
+use crate::gate::Gate;
 use crate::reading::{self, Body, Meter, Reading};
+use crate::search::Found;
+use crate::store::now;
 use crate::trouble::Trouble;
 
 const PAGE: usize = 10;
 const MOST_PAGES: usize = 13;
-const LOG_PAGE: u64 = 20;
+const LOG_PAGE: usize = 20;
+const MOST_LOG_PAGES: usize = 10;
+const MOST_UNREADABLE: u64 = 32;
+const CLOCK_DIFFERENCE: u64 = 60;
 
 #[cfg(not(test))]
 const REQUEST_TIME: Duration = Duration::from_secs(10);
@@ -51,9 +57,23 @@ enum Handler {
 pub struct Session {
     pub mac: String,
     pub name: String,
+    gate: Gate,
     handler: Handler,
     is_metered: bool,
-    last_logs: BTreeMap<String, u64>,
+    logs_seen: BTreeMap<String, Seen>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Seen {
+    last: u64,
+    since: u64,
+    ends_unreadable: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Presses {
+    pub presses: Vec<Press>,
+    pub missed_of: Vec<String>,
 }
 
 impl fmt::Debug for Session {
@@ -77,8 +97,9 @@ pub enum PressKind {
 }
 
 impl Session {
-    pub async fn open(account: &Account, address: &str, announced: Kind) -> Result<Session, Trouble> {
-        let handler = Handler::connect(account, address, announced).await?;
+    pub async fn open(account: &Account, found: &Found) -> Result<Session, Trouble> {
+        let gate = Gate::open(found.address).await.map_err(|_| Trouble::Unknown)?;
+        let handler = login(&gate, Handler::connect(account, &gate, found.kind)).await?;
         let info = handler.info().await?;
         let components = handler.components().await?;
         let family = info["type"].as_str().unwrap_or_default();
@@ -87,19 +108,26 @@ impl Session {
             true => Kind::Strip,
             false => Kind::Single,
         };
-        let handler = if actual == handler.kind() { handler } else { Handler::connect(account, address, actual).await? };
+        let handler = match actual == handler.kind() {
+            true => handler,
+            false => login(&gate, Handler::connect(account, &gate, actual)).await?,
+        };
         let mac = normalised_mac(&info).ok_or(Trouble::Damaged)?;
         let name = reading::name(&info);
-        Ok(Session { mac, name, handler, is_metered: components.contains("energy_monitoring"), last_logs: BTreeMap::new() })
+        let is_metered = components.contains("energy_monitoring");
+        Ok(Session { mac, name, gate, handler, is_metered, logs_seen: BTreeMap::new() })
     }
 
     pub async fn renew(&mut self) -> Result<(), Trouble> {
-        match &mut self.handler {
-            Handler::Single(device) => device.refresh_session().await.map(drop)?,
-            Handler::Strip(strip) => strip.refresh_session().await.map(drop)?,
-            Handler::Hub(hub) => hub.refresh_session().await.map(drop)?,
-        }
-        Ok(())
+        let handler = &mut self.handler;
+        login(&self.gate, async {
+            match handler {
+                Handler::Single(device) => device.refresh_session().await.map(drop),
+                Handler::Strip(strip) => strip.refresh_session().await.map(drop),
+                Handler::Hub(hub) => hub.refresh_session().await.map(drop),
+            }
+        })
+        .await
     }
 
     pub async fn read(&self, with_meters: bool) -> Result<Vec<Reading>, Trouble> {
@@ -143,30 +171,28 @@ impl Session {
         }
     }
 
-    pub async fn presses(&mut self, readings: &[Reading]) -> Vec<Press> {
-        let Handler::Hub(hub) = &self.handler else { return Vec::new() };
-        let mut presses = Vec::new();
+    pub async fn presses(&mut self, readings: &[Reading]) -> Presses {
+        let mut found = Presses::default();
+        let Handler::Hub(hub) = &self.handler else { return found };
         for button in readings.iter().filter(|reading| reading.is_online && matches!(reading.body, Body::Button { .. })) {
-            let page = match unless_refused(hub.s200_unchecked(button.wire_id.clone()).get_trigger_logs(LOG_PAGE, 0).await) {
-                Ok(Some(page)) => page,
-                Ok(None) => continue,
-                Err(_) => break,
-            };
-            let newest = page.logs.iter().map(|log| log.id).max().unwrap_or(0);
-            let last = self.last_logs.insert(button.id.clone(), newest);
-            let mut fresh: Vec<_> = page.logs.into_iter().filter(|log| last.is_some_and(|last| log.id > last)).collect();
-            fresh.sort_by_key(|log| log.id);
-            presses.extend(fresh.into_iter().filter_map(|log| {
-                let kind = match log.event {
+            let log = Log { hub, wire_id: &button.wire_id };
+            let seen = self.logs_seen.get(&button.id).copied();
+            let Ok(news) = log.read_after(seen).await else { break };
+            self.logs_seen.insert(button.id.clone(), news.seen);
+            if news.is_cut_off {
+                found.missed_of.push(button.name.clone());
+            }
+            found.presses.extend(news.entries.into_iter().filter_map(|entry| {
+                let kind = match entry.event {
                     S200Event::SingleClick => PressKind::Single,
                     S200Event::DoubleClick => PressKind::Double,
                     S200Event::Rotation { params } => PressKind::Rotation(params.rotation_degrees),
                     S200Event::LowBattery => return None,
                 };
-                Some(Press { id: button.id.clone(), seconds: log.triggered_at.timestamp(), kind })
+                Some(Press { id: button.id.clone(), seconds: entry.triggered_at.timestamp(), kind })
             }));
         }
-        presses
+        found
     }
 
     pub async fn send(&self, change: &Change, reading: &Reading) -> Result<(), (usize, Trouble)> {
@@ -222,8 +248,101 @@ impl Session {
     }
 }
 
+struct Log<'a> {
+    hub: &'a HubHandler,
+    wire_id: &'a str,
+}
+
+type Entry = TriggerLog<S200Event>;
+
+struct News {
+    entries: Vec<Entry>,
+    seen: Seen,
+    is_cut_off: bool,
+}
+
+impl Log<'_> {
+    async fn read_after(&self, seen: Option<Seen>) -> Result<News, Trouble> {
+        let Some(mut seen) = seen else {
+            let newest = self.page(1, 0).await?.and_then(|page| page.first().map(|entry| entry.id));
+            let last = newest.unwrap_or(0);
+            let seen = Seen { last, since: if last == 0 { now() } else { 0 }, ends_unreadable: false };
+            return Ok(News { entries: Vec::new(), seen, is_cut_off: false });
+        };
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut is_cut_off = true;
+        let mut start = 0;
+        for _ in 0..MOST_LOG_PAGES {
+            let (part, is_last) = match self.page(LOG_PAGE, start).await? {
+                Some(part) => {
+                    let is_last = part.len() < LOG_PAGE;
+                    (part, is_last)
+                }
+                None => (self.one_by_one(start, &mut seen).await?, false),
+            };
+            if start == 0 {
+                seen.last = seen.last.min(part.first().map_or(seen.last, |newest| newest.id));
+            }
+            let is_fresh = |entry: &Entry| entry.id > seen.last && is_recent(entry, seen.since);
+            let reaches_the_known = part.is_empty() || part.iter().any(|entry| !is_fresh(entry));
+            start = part.last().map_or(0, |entry| entry.id.saturating_sub(1));
+            entries.extend(part.into_iter().filter(is_fresh));
+            if is_last || reaches_the_known || start == 0 {
+                is_cut_off = false;
+                break;
+            }
+        }
+        entries.sort_by_key(|entry| entry.id);
+        entries.dedup_by_key(|entry| entry.id);
+        if let Some(newest) = entries.last() {
+            seen = Seen { last: newest.id, since: 0, ..seen };
+        }
+        Ok(News { entries, seen, is_cut_off })
+    }
+
+    async fn one_by_one(&self, start: u64, seen: &mut Seen) -> Result<Vec<Entry>, Trouble> {
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut start = start;
+        if start == 0 {
+            let newest = self.page(1, 0).await?;
+            let was_unreadable = std::mem::replace(&mut seen.ends_unreadable, newest.is_none());
+            match newest {
+                Some(newest) => entries.extend(newest),
+                None if was_unreadable || seen.last == 0 => return Ok(entries),
+                None => {}
+            }
+            start = entries.first().map_or(seen.last + MOST_UNREADABLE, |entry| entry.id.saturating_sub(1));
+        }
+        let mut unreadable = 0;
+        while start > seen.last && unreadable < MOST_UNREADABLE && entries.len() < LOG_PAGE {
+            match self.page(1, start).await?.map(|page| page.into_iter().next()) {
+                Some(Some(entry)) => {
+                    start = entry.id.saturating_sub(1);
+                    entries.push(entry);
+                }
+                Some(None) => break,
+                None => {
+                    start -= 1;
+                    unreadable += 1;
+                }
+            }
+        }
+        Ok(entries)
+    }
+
+    async fn page(&self, size: usize, start: u64) -> Result<Option<Vec<Entry>>, Trouble> {
+        let page = self.hub.s200_unchecked(self.wire_id.to_owned()).get_trigger_logs(size as u64, start).await;
+        Ok(unless_refused(page)?.map(|page| page.logs))
+    }
+}
+
+fn is_recent(entry: &Entry, since: u64) -> bool {
+    u64::try_from(entry.triggered_at.timestamp()).is_ok_and(|seconds| seconds + CLOCK_DIFFERENCE >= since)
+}
+
 impl Handler {
-    async fn connect(account: &Account, address: &str, kind: Kind) -> Result<Handler, Error> {
+    async fn connect(account: &Account, gate: &Gate, kind: Kind) -> Result<Handler, Error> {
+        let address = gate.address().to_string();
         let client = ApiClient::new(&account.email, &account.password).with_timeout(REQUEST_TIME);
         Ok(match kind {
             Kind::Single => Handler::Single(client.p110(address).await?),
@@ -256,6 +375,14 @@ impl Handler {
         };
         Ok(components.into_iter().map(|component| component.id).collect())
     }
+}
+
+async fn login<T>(gate: &Gate, work: impl Future<Output = Result<T, Error>>) -> Result<T, Trouble> {
+    gate.expect_a_login();
+    work.await.map_err(|error| match Trouble::from(error) {
+        trouble if trouble.hold().is_none() && gate.has_sent_a_proof() => Trouble::LoginFailed,
+        trouble => trouble,
+    })
 }
 
 fn normalised_mac(info: &Value) -> Option<String> {

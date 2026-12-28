@@ -12,6 +12,8 @@ pub enum Trouble {
     WrongAccount,
     Locked,
     LoginRefused,
+    LoginFailed,
+    OtherPlugin,
     Unsupported(String),
     SessionEnded,
     Refused(String),
@@ -25,9 +27,26 @@ impl Trouble {
         match self {
             Trouble::Locked => Some(LONG_HOLD),
             Trouble::WrongAccount => Some(ACCOUNT_HOLD),
-            Trouble::LoginRefused | Trouble::Unsupported(_) => Some(SHORT_HOLD),
+            Trouble::LoginRefused | Trouble::LoginFailed | Trouble::OtherPlugin | Trouble::Unsupported(_) => Some(SHORT_HOLD),
             _ => None,
         }
+    }
+}
+
+const CODES: [(&str, Trouble); 4] = [
+    ("account", Trouble::WrongAccount),
+    ("locked", Trouble::Locked),
+    ("refused", Trouble::LoginRefused),
+    ("failed", Trouble::LoginFailed),
+];
+
+impl Trouble {
+    pub fn code(&self) -> Option<&'static str> {
+        CODES.iter().find(|(_, trouble)| trouble == self).map(|(code, _)| *code)
+    }
+
+    pub fn from_code(code: &str) -> Option<Trouble> {
+        CODES.iter().find(|(known, _)| *known == code).map(|(_, trouble)| trouble.clone())
     }
 }
 
@@ -43,6 +62,10 @@ impl fmt::Display for Trouble {
             Trouble::LoginRefused => {
                 "it refused the login; turn Third-Party Compatibility off in the Tapo app (Me, Third-Party Services), or off and on again"
             }
+            Trouble::LoginFailed => {
+                "the login did not succeed; it is asked again in a quarter of an hour, so that it does not lock itself"
+            }
+            Trouble::OtherPlugin => "it is a Kasa device; use the plugin TP-Link Kasa for it",
             Trouble::Unsupported(reason) => reason,
             Trouble::SessionEnded => "it ended the session",
             Trouble::Refused(reason) => return write!(f, "it refused the request ({reason})"),

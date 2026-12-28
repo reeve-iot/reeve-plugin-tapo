@@ -21,6 +21,8 @@ pub struct Device {
     pub forbids_klap: AtomicBool,
     pub drops_after_a_command: AtomicBool,
     pub ends_sessions_after_a_command: AtomicBool,
+    pub refuses_proofs: AtomicBool,
+    pub ends_every_session: AtomicBool,
     pub attempts: AtomicUsize,
     pub queries: AtomicUsize,
     pub methods: Mutex<Vec<String>>,
@@ -32,6 +34,10 @@ impl Device {
     pub fn login(&self, body: &[u8]) -> Option<Vec<u8>> {
         if self.login == Login::Klap {
             return Some(json!({"error_code": -1003}).to_string().into_bytes());
+        }
+        if self.refuses_proofs.load(Ordering::SeqCst) && String::from_utf8_lossy(body).contains("pake_share") {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            return Some(json!({"error_code": -7777}).to_string().into_bytes());
         }
         let (step, answer) = self.tpap.login(body, self.port, self.is_locked.load(Ordering::SeqCst));
         if matches!(step, Step::LoggedIn | Step::Refused) {
@@ -47,10 +53,13 @@ impl Device {
     }
 
     pub fn handshake2(&self, cookie: &str, proof: &[u8]) -> bool {
-        self.klap.handshake2(cookie, proof)
+        !self.refuses_proofs.load(Ordering::SeqCst) && self.klap.handshake2(cookie, proof)
     }
 
     pub fn klap_request(&self, cookie: &str, seq: i32, body: &[u8]) -> Option<Option<Vec<u8>>> {
+        if self.ends_every_session.load(Ordering::SeqCst) {
+            return None;
+        }
         let mut is_dropped = false;
         let commands = self.commands();
         let answer = self.klap.answer(cookie, seq, body, |request| self.handle(&request, &mut is_dropped))?;
@@ -58,6 +67,9 @@ impl Device {
     }
 
     pub fn tpap_request(&self, token: &str, body: &[u8]) -> Option<Option<Vec<u8>>> {
+        if self.ends_every_session.load(Ordering::SeqCst) {
+            return None;
+        }
         let mut is_dropped = false;
         let commands = self.commands();
         let answer = self.tpap.answer(token, body, |request| self.handle(&request, &mut is_dropped))?;
