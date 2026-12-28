@@ -1,7 +1,7 @@
 use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -16,6 +16,7 @@ const MOST_EXCHANGES: usize = 8;
 const LONGEST_HEAD: usize = 16 * 1024;
 const LONGEST_REQUEST: usize = 256 * 1024;
 const LONGEST_ANSWER: u64 = 1024 * 1024;
+const LONGEST_WAIT_FOR_A_REQUEST: Duration = Duration::from_secs(3);
 const LONGEST_EXCHANGE: Duration = Duration::from_secs(20);
 const LONGEST_REGISTRATION: u64 = 64 * 1024;
 const MOST_ROUNDS: f64 = 100_000.0;
@@ -34,6 +35,7 @@ struct Notes {
     has_sent_a_proof: AtomicBool,
     has_lost_an_answer_to_a_proof: AtomicBool,
     last_fault: AtomicU8,
+    forwarded: AtomicUsize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +72,10 @@ impl Gate {
         self.notes.has_lost_an_answer_to_a_proof.load(Ordering::SeqCst)
     }
 
+    pub fn forwarded(&self) -> usize {
+        self.notes.forwarded.load(Ordering::SeqCst)
+    }
+
     pub fn last_fault(&self) -> Option<Fault> {
         match self.notes.last_fault.load(Ordering::SeqCst) {
             1 => Some(Fault::NoAnswer),
@@ -91,8 +97,10 @@ async fn serve(listener: TcpListener, device: SocketAddrV4, permit: Permit, note
     admit(listener, |mut client| {
         let (permit, notes) = (permit.clone(), notes.clone());
         async move {
+            let Some(request) = take_request(&mut client).await else { return };
             notes.last_fault.store(0, Ordering::SeqCst);
-            let fault = match timeout(LONGEST_EXCHANGE, exchange(&mut client, device, &permit, &notes)).await {
+            let exchange = async { exchange(request?, &mut client, device, &permit, &notes).await };
+            let fault = match timeout(LONGEST_EXCHANGE, exchange).await {
                 Ok(Ok(())) => return,
                 Ok(Err(error)) if error.kind() == ErrorKind::PermissionDenied => Fault::NoPermit,
                 Ok(Err(error)) if error.kind() == ErrorKind::InvalidData => Fault::UnusableAnswer,
@@ -114,7 +122,11 @@ async fn admit<Work: Future<Output = ()> + Send + 'static>(listener: TcpListener
     }
 }
 
-async fn exchange(client: &mut TcpStream, address: SocketAddrV4, permit: &Permit, notes: &Notes) -> io::Result<()> {
+async fn take_request(client: &mut TcpStream) -> Option<io::Result<(String, Vec<u8>)>> {
+    timeout(LONGEST_WAIT_FOR_A_REQUEST, read_request(client)).await.ok()
+}
+
+async fn read_request(client: &mut TcpStream) -> io::Result<(String, Vec<u8>)> {
     let (head, mut body) = read_head(client).await?;
     if !head.starts_with("POST ") {
         return Err(ErrorKind::InvalidData.into());
@@ -127,6 +139,16 @@ async fn exchange(client: &mut TcpStream, address: SocketAddrV4, permit: &Permit
     let read = body.len();
     body.resize(read + missing, 0);
     client.read_exact(&mut body[read..]).await?;
+    Ok((head, body))
+}
+
+async fn exchange(
+    (head, body): (String, Vec<u8>),
+    client: &mut TcpStream,
+    address: SocketAddrV4,
+    permit: &Permit,
+    notes: &Notes,
+) -> io::Result<()> {
     let request = [without(&head, "host").as_bytes(), format!("Host: {address}").as_bytes(), HEAD_END, &body].concat();
 
     let mut device = TcpStream::connect(address).await?;
@@ -137,6 +159,7 @@ async fn exchange(client: &mut TcpStream, address: SocketAddrV4, permit: &Permit
         notes.has_sent_a_proof.store(true, Ordering::SeqCst);
         notes.has_lost_an_answer_to_a_proof.store(true, Ordering::SeqCst);
     }
+    notes.forwarded.fetch_add(1, Ordering::SeqCst);
     device.write_all(&request).await?;
     let (head, body) = read_head(&mut device).await?;
     notes.has_lost_an_answer_to_a_proof.store(false, Ordering::SeqCst);
@@ -276,5 +299,16 @@ mod tests {
         let mut one_more = TcpStream::connect(address).await.unwrap();
         let size = timeout(Duration::from_secs(10), one_more.read(&mut [0; 2])).await.expect("the gate closes it");
         assert_eq!(size.unwrap_or_default(), 0);
+    }
+    #[tokio::test]
+    async fn half_a_request_does_not_hold_its_place_for_long() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(address).await.unwrap();
+        client.write_all(b"POST /app HTTP/1.1\r\nContent-Length: 9\r\n\r\nhalf").await.unwrap();
+
+        let (mut accepted, _) = listener.accept().await.unwrap();
+        let request = timeout(Duration::from_secs(10), take_request(&mut accepted)).await.expect("the wait ends");
+        assert!(request.is_none());
     }
 }

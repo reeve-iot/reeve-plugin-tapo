@@ -1362,3 +1362,92 @@ fn presses_before_the_start_stay_unreported_below_an_unknown_entry() {
     wait(&harness, "device.event", |_| true);
     assert_eq!(events(&harness), ["2027-01-15T08:00:03Z"]);
 }
+
+#[test]
+fn a_device_is_signed_in_to_when_its_hold_ends_and_not_with_the_next_search() {
+    let device = simulate(Model::Plug);
+    let stored = Stored::default();
+    let start = |message: &str| {
+        let harness = plugin_that_remembers(Arc::new(AtomicBool::new(true)), stored.clone());
+        let instance = harness.create(configured_slowly(&device));
+        instance.start().unwrap();
+        wait_health(&instance, message);
+        if message != "1 device." {
+            wait_health(&instance, "1 device.");
+        }
+        instance.stop().unwrap();
+    };
+    start("1 device.");
+    let (key, mut holds) = holds_in(&stored);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    holds["held"] = json!({(device.address().to_string()): {"until": now + 4, "why": "cut"}});
+    stored.lock().unwrap().insert(key, STANDARD.encode(holds.to_string()));
+
+    start("the connection broke during the login");
+}
+
+#[test]
+fn a_command_that_never_left_says_that_it_was_not_sent() {
+    let device = simulate(Model::Plug);
+    let harness = plugin();
+    let instance = harness.create(configured_slowly(&device));
+    instance.start().unwrap();
+    state(&harness, ID, |_| true);
+    device.power_off();
+
+    let failure = refusal(switch_socket(&instance, true));
+
+    assert_eq!(failure.code(), Some(codes::INVALID_OPERATION));
+    assert!(failure.message().contains("was not sent"), "{failure}");
+}
+
+#[test]
+fn presses_arrive_after_the_clock_of_the_hub_was_set_back() {
+    let hub = hub_with((1..=30).map(|id| press(id, "singleClick")).collect());
+    let harness = plugin();
+    let _instance = start_and_look(&harness, &hub);
+    let earlier = |id: u64| json!({"id": id, "timestamp": 1_000 + id, "eventId": "x", "event": "doubleClick"});
+
+    hub.face().logs.push(earlier(31));
+    wait_until("the first press arrives", || events(&harness).len() == 1);
+    hub.face().logs.push(earlier(32));
+    wait_until("the second press arrives", || events(&harness).len() == 2);
+    wait_for_another_look(&hub);
+
+    let reported = harness.asked::<Value>("device.event");
+    assert!(reported.iter().all(|event| event["event"]["eventType"] == "button.doubleClick"));
+    let lines = harness.log().iter().filter(|line| format!("{line:?}").contains("was set back")).count();
+    assert_eq!(lines, 1);
+
+    let whole = hub.face().logs.clone();
+    hub.face().logs.truncate(10);
+    wait_for_another_look(&hub);
+    hub.face().logs = whole;
+    wait_for_another_look(&hub);
+    assert_eq!(events(&harness).len(), 2);
+}
+
+#[test]
+fn a_known_hub_that_is_signed_in_to_twice_and_cut_off_once_rests_shortly() {
+    let hub = simulate_with(Model::Hub, |options| {
+        options.login = Login::Klap;
+        options.answers_discovery = false;
+    });
+    announce(hub.address(), hub.address(), hub.port());
+    let stored = Stored::default();
+    let start = |message: &str| {
+        let harness = plugin_that_remembers(Arc::new(AtomicBool::new(true)), stored.clone());
+        let instance = harness.create(configured(&[&hub]));
+        instance.start().unwrap();
+        wait_health(&instance, message);
+        instance.stop().unwrap();
+    };
+    start("1 device.");
+    let proofs = hub.proofs();
+    hub.think_about_proofs_after(1);
+
+    start("the connection broke during the login");
+
+    assert_eq!(hub.proofs(), proofs + 2);
+    assert!((1..=60).contains(&rest_of(&stored)));
+}

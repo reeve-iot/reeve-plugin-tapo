@@ -157,6 +157,9 @@ impl Worker {
         for press in &found.presses {
             self.shared.reporter.pressed(press).await;
         }
+        for name in found.set_back_of {
+            self.shared.reporter.warning(format!("{name}: the clock of its hub was set back; its presses go on being reported."));
+        }
         for name in found.missed_of {
             self.shared
                 .reporter
@@ -253,12 +256,16 @@ impl Worker {
         if !turn.begin() {
             return Err(not_sent("The command was given up.".to_owned()));
         }
+        let mut forwarded = session.forwarded();
         let mut sent = session.send(&change, &reading).await;
         if let Err((0, Trouble::SessionEnded)) = sent {
             let session = self.renewed().await.map_err(|trouble| not_sent(format!("{}: {trouble}.", reading.name)))?;
+            forwarded = session.forwarded();
             sent = session.send(&change, &reading).await;
         }
+        let was_forwarded = forwarded.is_none() || self.session.as_ref().and_then(Session::forwarded) != forwarded;
         match sent {
+            Err((0, _)) if !was_forwarded => Err(not_sent(format!("{} cannot be reached.", reading.name))),
             Ok(()) => self.confirm(&change, &reading).await,
             Err((0, Trouble::Refused(reason))) => {
                 let text = format!("{} refused the command ({reason}), which was not carried out.", reading.name);

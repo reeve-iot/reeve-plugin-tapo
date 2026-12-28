@@ -23,7 +23,7 @@ pub struct Device {
     pub ends_sessions_after_a_command: AtomicBool,
     pub refuses_proofs: AtomicBool,
     pub ends_every_session: AtomicBool,
-    pub thinks_about_proofs: AtomicBool,
+    pub thinks_after_proofs: AtomicUsize,
     pub proofs: AtomicUsize,
     pub attempts: AtomicUsize,
     pub queries: AtomicUsize,
@@ -59,11 +59,9 @@ impl Device {
     }
 
     pub async fn think_about(&self, path: &str, body: &[u8]) {
-        if path == "/app/handshake2" || String::from_utf8_lossy(body).contains("pake_share") {
-            self.proofs.fetch_add(1, Ordering::SeqCst);
-            if self.thinks_about_proofs.load(Ordering::SeqCst) {
-                std::future::pending::<()>().await;
-            }
+        let is_a_proof = path == "/app/handshake2" || String::from_utf8_lossy(body).contains("pake_share");
+        if is_a_proof && self.proofs.fetch_add(1, Ordering::SeqCst) >= self.thinks_after_proofs.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
         }
     }
 

@@ -166,6 +166,12 @@ impl Holds {
         self.current(ip).map(|hold| hold.trouble)
     }
 
+    pub fn first_end(&self) -> Option<Duration> {
+        let kept = lock(&self.kept);
+        let ends = kept.held.values().map(|hold| hold.until).chain([kept.closed_until]);
+        ends.filter(|until| *until > now()).min().map(|until| Duration::from_secs(until - now()))
+    }
+
     pub fn rest(&self, ip: Ipv4Addr) -> Option<Duration> {
         self.current(ip).map(|hold| Duration::from_secs(hold.until.saturating_sub(now()).max(1)))
     }

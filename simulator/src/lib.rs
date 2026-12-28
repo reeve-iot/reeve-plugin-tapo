@@ -54,7 +54,7 @@ impl Simulator {
             ends_sessions_after_a_command: AtomicBool::new(false),
             refuses_proofs: AtomicBool::new(false),
             ends_every_session: AtomicBool::new(false),
-            thinks_about_proofs: AtomicBool::new(false),
+            thinks_after_proofs: AtomicUsize::new(usize::MAX),
             proofs: AtomicUsize::new(0),
             attempts: AtomicUsize::new(0),
             queries: AtomicUsize::new(0),
@@ -122,7 +122,11 @@ impl Simulator {
     }
 
     pub fn think_about_proofs(&self) {
-        self.device.thinks_about_proofs.store(true, Ordering::SeqCst);
+        self.think_about_proofs_after(0);
+    }
+
+    pub fn think_about_proofs_after(&self, count: usize) {
+        self.device.thinks_after_proofs.store(self.proofs() + count, Ordering::SeqCst);
     }
 
     pub fn proofs(&self) -> usize {

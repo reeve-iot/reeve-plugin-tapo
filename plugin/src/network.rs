@@ -8,6 +8,7 @@ use reeve_plugin::{CallHost, Error, Host, Result, codes};
 use tokio::runtime::Runtime;
 use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 use crate::config::{Account, Config};
 use crate::devices;
@@ -28,9 +29,13 @@ const FAREWELL: Duration = Duration::from_secs(2);
 const LOOK_FOR_A_CANCEL: Duration = Duration::from_millis(100);
 
 #[cfg(not(test))]
-const SEARCH_INTERVAL: Duration = Duration::from_secs(5 * 60);
+fn search_interval(_: &Config) -> Duration {
+    Duration::from_secs(5 * 60)
+}
 #[cfg(test)]
-const SEARCH_INTERVAL: Duration = Duration::from_millis(500);
+fn search_interval(config: &Config) -> Duration {
+    config.poll / 4
+}
 
 #[cfg(not(test))]
 const SHORTEST_SEARCH_GAP: Duration = Duration::from_secs(30);
@@ -169,6 +174,7 @@ impl Network {
 impl Shared {
     async fn keep_searching(self: Arc<Self>) {
         self.load_what_was_kept().await;
+        let interval = search_interval(&self.config);
         let mut is_first = true;
         loop {
             let troubles = self.search_once().await;
@@ -181,8 +187,10 @@ impl Shared {
                 }
             }
             *lock(&self.outcome) = Some(troubles);
+            let first_end = self.kept().and_then(|kept| kept.holds.first_end()).unwrap_or(interval);
+            let next = Instant::now() + first_end.min(interval);
             tokio::time::sleep(SHORTEST_SEARCH_GAP).await;
-            let _ = tokio::time::timeout(SEARCH_INTERVAL, self.search_wanted.notified()).await;
+            let _ = tokio::time::timeout_at(next, self.search_wanted.notified()).await;
         }
     }
 

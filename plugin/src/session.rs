@@ -74,6 +74,7 @@ enum Seen {
 struct Last {
     seconds: i64,
     id: u64,
+    latest: i64,
     ends_unreadable: bool,
 }
 
@@ -81,6 +82,7 @@ struct Last {
 pub struct Presses {
     pub presses: Vec<Press>,
     pub missed_of: Vec<String>,
+    pub set_back_of: Vec<String>,
 }
 
 impl fmt::Debug for Session {
@@ -105,6 +107,7 @@ pub enum PressKind {
 
 impl Session {
     pub async fn open(account: &Account, found: &Found, permit: Permit) -> Result<Session, Trouble> {
+        let (holds, ip) = (permit.holds.clone(), permit.ip);
         let gate = Gate::open(found.address, permit).await.map_err(|_| Trouble::Unknown)?;
         let handler = login(&gate, Handler::connect(account, &gate, found.kind)).await?;
         let info = handler.info().await?;
@@ -117,12 +120,19 @@ impl Session {
         };
         let handler = match actual == handler.kind() {
             true => handler,
-            false => login(&gate, Handler::connect(account, &gate, actual)).await?,
+            false => {
+                holds.welcome(ip).await;
+                login(&gate, Handler::connect(account, &gate, actual)).await?
+            }
         };
         let mac = normalised_mac(&info).ok_or(Trouble::Damaged)?;
         let name = reading::name(&info);
         let is_metered = components.contains("energy_monitoring");
         Ok(Session { mac, name, gate, handler, is_metered, logs_seen: BTreeMap::new() })
+    }
+
+    pub fn forwarded(&self) -> Option<usize> {
+        Some(self.gate.forwarded())
     }
 
     pub async fn renew(&mut self) -> Result<(), Trouble> {
@@ -186,6 +196,9 @@ impl Session {
             let seen = self.logs_seen.get(&button.id).copied();
             let Ok(news) = log.read_after(seen).await else { break };
             self.logs_seen.insert(button.id.clone(), news.seen);
+            if news.is_set_back {
+                found.set_back_of.push(button.name.clone());
+            }
             if news.is_cut_off {
                 found.missed_of.push(button.name.clone());
             }
@@ -266,6 +279,7 @@ struct News {
     entries: Vec<Entry>,
     seen: Seen,
     is_cut_off: bool,
+    is_set_back: bool,
 }
 
 impl Log<'_> {
@@ -284,7 +298,7 @@ impl Log<'_> {
             (Some(Some(newest)), Some(Seen::Unreadable)) => (up_to(&newest), self.above_the_unreadable().await?),
             (Some(Some(newest)), _) => (up_to(&newest), Vec::new()),
         };
-        Ok(News { entries, seen, is_cut_off: false })
+        Ok(News { entries, seen, is_cut_off: false, is_set_back: false })
     }
 
     async fn above_the_unreadable(&self) -> Result<Vec<Entry>, Trouble> {
@@ -306,15 +320,20 @@ impl Log<'_> {
         let mut entries: Vec<Entry> = Vec::new();
         let mut is_cut_off = true;
         let mut start = 0;
-        for _ in 0..MOST_LOG_PAGES {
-            let (part, is_last) = match self.page(LOG_PAGE, start).await? {
+        let mut page = self.page(LOG_PAGE, start).await?;
+        let goes_on = self.goes_on_after(last, page.as_deref().unwrap_or_default()).await?;
+        for number in 0..MOST_LOG_PAGES {
+            if number > 0 {
+                page = self.page(LOG_PAGE, start).await?;
+            }
+            let (part, is_last) = match page.take() {
                 Some(part) => {
                     let is_last = part.len() < LOG_PAGE;
                     (part, is_last)
                 }
                 None => (self.one_by_one(start, &mut last).await?, false),
             };
-            let is_fresh = |entry: &Entry| place(entry) > (last.seconds, last.id);
+            let is_fresh = |entry: &Entry| if goes_on { entry.id > last.id } else { place(entry) > (last.latest, last.id) };
             let reaches_the_known = part.is_empty() || !part.iter().all(is_fresh);
             start = part.last().map_or(0, |entry| entry.id.saturating_sub(1));
             entries.extend(part.into_iter().filter(is_fresh));
@@ -323,12 +342,22 @@ impl Log<'_> {
                 break;
             }
         }
-        entries.sort_by_key(place);
+        entries.sort_by_key(|entry| if goes_on { (0, entry.id) } else { place(entry) });
         entries.dedup_by_key(|entry| entry.id);
+        let is_set_back = goes_on && entries.iter().any(|entry| entry.triggered_at.timestamp() < last.seconds);
         if let Some(newest) = entries.last() {
-            last = Last { seconds: newest.triggered_at.timestamp(), id: newest.id, ..last };
+            let latest = entries.iter().map(|entry| entry.triggered_at.timestamp()).max().unwrap_or_default().max(last.latest);
+            last = Last { seconds: newest.triggered_at.timestamp(), id: newest.id, latest, ..last };
         }
-        Ok(News { entries, seen: Seen::UpTo(last), is_cut_off })
+        Ok(News { entries, seen: Seen::UpTo(last), is_cut_off, is_set_back })
+    }
+
+    async fn goes_on_after(&self, last: Last, newest: &[Entry]) -> Result<bool, Trouble> {
+        let is_the_last = |entry: &Entry| (entry.id, entry.triggered_at.timestamp()) == (last.id, last.seconds);
+        if last.id == 0 || newest.iter().any(is_the_last) {
+            return Ok(last.id > 0);
+        }
+        Ok(self.page(1, last.id).await?.is_some_and(|page| page.iter().any(is_the_last)))
     }
 
     async fn one_by_one(&self, start: u64, last: &mut Last) -> Result<Vec<Entry>, Trouble> {
@@ -372,7 +401,8 @@ fn place(entry: &Entry) -> (i64, u64) {
 }
 
 fn up_to(entry: &Entry) -> Seen {
-    Seen::UpTo(Last { seconds: entry.triggered_at.timestamp(), id: entry.id, ends_unreadable: false })
+    let seconds = entry.triggered_at.timestamp();
+    Seen::UpTo(Last { seconds, id: entry.id, latest: seconds, ends_unreadable: false })
 }
 
 impl Handler {

@@ -41,7 +41,7 @@ Exactly one replica connects to the devices. An instance asks the host for the c
 until it gets it, and gives up its connections when the host says that it lost it. Without it, the instance forwards commands
 and resyncs to the holder.
 
-The holder searches when it starts, every 5 minutes, after a resync and when a device went offline, with at least 30 seconds
+The holder searches when it starts, every 5 minutes, when the first wait after a failed login ends, after a resync and when a device went offline, with at least 30 seconds
 between two searches. It asks by broadcast on each network interface and each listed address by itself, and listens for 7
 seconds. An answer counts only
 when it comes from a network of this machine, or from the listed address that was asked. A new address is signed in to, at most
@@ -58,7 +58,7 @@ answers at the address of a worker, it becomes a device of its own.
 
 The crate `tapo` never connects to a device itself. Each session has a gate, a listener on the loopback interface that passes
 one request per connection, over at most 8 connections, on to the one device of the session. It ends an answer after 1 MiB, treats a redirect as an error, and
-notes when a login has sent its proof. It reads the answer that begins a TPAP login itself, and passes it on only when the work
+notes when a login has sent its proof. A request that is not complete after 3 seconds is dropped. It reads the answer that begins a TPAP login itself, and passes it on only when the work
 it asks for is bounded.
 
 ## State and commands
@@ -70,8 +70,9 @@ temperature within 50 K and a hue or saturation within 1 count as shown. A chang
 temperature of a radiator valve, is sent in parts, and a failure says how many parts were carried out.
 
 A button behind a hub keeps a log of its presses with rising numbers. The first reading only notes the newest entry; later
-an entry becomes an event when the hub dates it after the last one seen, or in the same second with a higher number. So a log
-that is short or empty once repeats nothing, and one that starts again at 1 loses nothing. The time of Reeve plays no part. A log
+entries with a higher number become events, whatever their time, as long as the log still holds the last entry seen. When it does
+not, an entry has to be dated by the hub after every one seen. So a log that is short or empty once repeats nothing, one that starts
+again at 1 loses nothing, and a hub whose clock was set back goes on. The time of Reeve plays no part. A log
 counts as empty after three readings. The plugin reads as many as 10 pages of 20 entries, and leaves out an entry it does not know.
 
 ## Failure handling
@@ -96,6 +97,8 @@ counts as empty after three readings. The plugin reads as many as 10 pages of 20
 | A device behind a hub is removed | it is offline |
 | A meter gives no answer that can be read | the measurements are absent, the rest is reported |
 | A command to a device that is offline | it fails at once and is not sent |
+| A request of a command never reached the device over the gate | the command fails and says that it was not sent |
+| The clock of a hub is set back | a line in the log, once for each time |
 | A command gets no answer | it fails and says that it may have been carried out; it is not repeated |
 | The caller gives up a command that still waits | it is not sent |
 | The instance stops during a command | the command fails and says whether it was sent |
