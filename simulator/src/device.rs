@@ -23,6 +23,8 @@ pub struct Device {
     pub ends_sessions_after_a_command: AtomicBool,
     pub refuses_proofs: AtomicBool,
     pub ends_every_session: AtomicBool,
+    pub thinks_about_proofs: AtomicBool,
+    pub proofs: AtomicUsize,
     pub attempts: AtomicUsize,
     pub queries: AtomicUsize,
     pub methods: Mutex<Vec<String>>,
@@ -54,6 +56,15 @@ impl Device {
 
     pub fn handshake2(&self, cookie: &str, proof: &[u8]) -> bool {
         !self.refuses_proofs.load(Ordering::SeqCst) && self.klap.handshake2(cookie, proof)
+    }
+
+    pub async fn think_about(&self, path: &str, body: &[u8]) {
+        if path == "/app/handshake2" || String::from_utf8_lossy(body).contains("pake_share") {
+            self.proofs.fetch_add(1, Ordering::SeqCst);
+            if self.thinks_about_proofs.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+        }
     }
 
     pub fn klap_request(&self, cookie: &str, seq: i32, body: &[u8]) -> Option<Option<Vec<u8>>> {

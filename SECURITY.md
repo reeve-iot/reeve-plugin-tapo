@@ -22,12 +22,14 @@ Security fixes go into the newest release.
   device uses an older login, and **anyone who reaches the device on the network can ask it for a hash and try out passwords
   against it**, as can anyone who records a login, and read recorded messages once a password fits. With the option off, a
   device with current firmware uses a login that gives a listener nothing to try. Someone who poses as a device can test
-  one password with each login the plugin tries there, which are fewer than ten in
-  half an hour for all addresses together.
+  one password with each login the plugin tries there, which are fewer than ten in half an hour for all addresses together,
+  plus up to three in half an hour at each address of a device of yours that somebody takes over.
 - Announcements prove nothing. Someone on the network can answer the search and make the plugin try to sign in at their
   address, also with the older login. Without the password such an answer is refused, and nothing further is sent to it. The
   plugin connects only to addresses in a network of its own machine and to the listed ones; with **Listed addresses only**, to
   the listed ones alone. It refuses loopback, link-local, shared, multicast and reserved addresses.
+- The plugin notes failed logins in the storage of Reeve, with 4 bits of a salted hash of the account to notice a change of it: a
+  change goes unnoticed in 1 of 16 cases, and then the wait stays as it is.
 - Whoever knows the account and reaches the devices controls them, and can imitate one towards Reeve.
 
 ## What an operator must do

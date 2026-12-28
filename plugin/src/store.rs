@@ -12,22 +12,27 @@ impl Store {
         Ok(Store { host, instance })
     }
 
-    pub async fn read(&self, name: &str) -> Result<Vec<u8>> {
+    pub async fn read(&self, name: &str) -> Result<Option<Vec<u8>>> {
         let start = self.host.storage_read_open_async(&KeyRequest::new(self.key(name))).await?;
-        let (mut bytes, mut is_whole) = (start.data.into_vec(), start.end || !start.found);
+        if !start.found {
+            return Ok(None);
+        }
+        let (mut bytes, mut is_whole) = (start.data.into_vec(), start.end);
         while !is_whole {
             let Some(handle) = start.handle_id else { break };
             let part = self.host.storage_read_next_async(&StorageHandleRequest::new(handle)).await?;
             bytes.extend(part.data.into_vec());
             is_whole = part.end;
         }
-        Ok(bytes)
+        Ok(Some(bytes))
     }
 
-    pub async fn write(&self, name: &str, bytes: Vec<u8>) {
-        if let Err(error) = self.host.storage_put_async(&StoragePutRequest::new(self.key(name), bytes)).await {
+    pub async fn write(&self, name: &str, bytes: Vec<u8>) -> bool {
+        let outcome = self.host.storage_put_async(&StoragePutRequest::new(self.key(name), bytes)).await;
+        if let Err(error) = &outcome {
             self.host.warning(format!("What the plugin remembers cannot be stored: {error}"));
         }
+        outcome.is_ok()
     }
 
     fn key(&self, name: &str) -> String {

@@ -57,7 +57,7 @@ A device that comes back at another address is found by the search, and its work
 answers at the address of a worker, it becomes a device of its own.
 
 The crate `tapo` never connects to a device itself. Each session has a gate, a listener on the loopback interface that passes
-one request at a time on to the one device of the session. It ends an answer after 1 MiB, treats a redirect as an error, and
+one request per connection, over at most 8 connections, on to the one device of the session. It ends an answer after 1 MiB, treats a redirect as an error, and
 notes when a login has sent its proof. It reads the answer that begins a TPAP login itself, and passes it on only when the work
 it asks for is bounded.
 
@@ -69,9 +69,10 @@ Then the plugin reads the state up to 6 times, half a second apart, and the comm
 temperature within 50 K and a hue or saturation within 1 count as shown. A change of several sockets, or of the mode and the
 temperature of a radiator valve, is sent in parts, and a failure says how many parts were carried out.
 
-A button behind a hub keeps a log of its presses with rising numbers. The first reading only notes the highest number; later
-entries become events. It reads as many as 10 pages of 20 entries, leaves out an entry it does not know, and never reports one
-twice, also when the log was empty in between.
+A button behind a hub keeps a log of its presses with rising numbers. The first reading only notes the newest entry; later
+an entry becomes an event when the hub dates it after the last one seen, or in the same second with a higher number. So a log
+that is short or empty once repeats nothing, and one that starts again at 1 loses nothing. The time of Reeve plays no part. A log
+counts as empty after three readings. The plugin reads as many as 10 pages of 20 entries, and leaves out an entry it does not know.
 
 ## Failure handling
 
@@ -81,10 +82,13 @@ twice, also when the log was empty in between.
 | A device ends the session | one new login, then the request is repeated |
 | The account is rejected | offline, and left alone for 30 minutes |
 | A device has locked itself | offline, and left alone for an hour |
-| A device refuses the login, breaks it off after the plugin sent its proof, or ends a session at once | offline, and left alone for 15 minutes |
-| Five logins fail within half an hour | no new address is signed in to for the rest of it; addresses that signed in before go on, also after a restart |
+| A device refuses the login, answers its proof with an error, or ends a session at once | offline, and left alone for 15 minutes |
+| No answer comes to a proof | offline, and left alone for 15 minutes; a device that signed in before for one minute the first time |
+| Five logins fail within half an hour | no new address is signed in to for the rest of it; addresses at which a device signed in within the last 30 days go on, also after a restart |
 | The plugin restarts, or another replica takes over | the device is left alone for the rest of the time |
 | The storage cannot be read | no device is signed in to until it can |
+| The storage cannot be written | no proof is sent to a device, because each one is noted before it goes out |
+| What was noted about logins is damaged | no device is signed in to for an hour, and then the notes begin anew |
 | A device asks for more than 100,000 rounds of a key derivation | the login ends before the work begins |
 | A device sends an answer without an end, or a redirect | the answer is cut off, and counts as none |
 | A device becomes offline | a line in the log, once for each reason; the plugin searches for it |

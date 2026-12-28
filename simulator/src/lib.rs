@@ -54,6 +54,8 @@ impl Simulator {
             ends_sessions_after_a_command: AtomicBool::new(false),
             refuses_proofs: AtomicBool::new(false),
             ends_every_session: AtomicBool::new(false),
+            thinks_about_proofs: AtomicBool::new(false),
+            proofs: AtomicUsize::new(0),
             attempts: AtomicUsize::new(0),
             queries: AtomicUsize::new(0),
             methods: Mutex::default(),
@@ -117,6 +119,14 @@ impl Simulator {
     pub fn end_every_session(&self) {
         self.device.ends_every_session.store(true, Ordering::SeqCst);
         self.forget_sessions();
+    }
+
+    pub fn think_about_proofs(&self) {
+        self.device.thinks_about_proofs.store(true, Ordering::SeqCst);
+    }
+
+    pub fn proofs(&self) -> usize {
+        self.device.proofs.load(Ordering::SeqCst)
     }
 
     pub fn login_attempts(&self) -> usize {

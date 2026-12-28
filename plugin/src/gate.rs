@@ -10,6 +10,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
+use crate::holds::Permit;
+
+const MOST_EXCHANGES: usize = 8;
 const LONGEST_HEAD: usize = 16 * 1024;
 const LONGEST_REQUEST: usize = 256 * 1024;
 const LONGEST_ANSWER: u64 = 1024 * 1024;
@@ -29,6 +32,7 @@ pub struct Gate {
 #[derive(Default)]
 struct Notes {
     has_sent_a_proof: AtomicBool,
+    has_lost_an_answer_to_a_proof: AtomicBool,
     last_fault: AtomicU8,
 }
 
@@ -36,14 +40,15 @@ struct Notes {
 pub enum Fault {
     NoAnswer = 1,
     UnusableAnswer = 2,
+    NoPermit = 3,
 }
 
 impl Gate {
-    pub async fn open(device: SocketAddrV4) -> io::Result<Gate> {
+    pub async fn open(device: SocketAddrV4, permit: Permit) -> io::Result<Gate> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let port = listener.local_addr()?.port();
         let notes = Arc::new(Notes::default());
-        let task = tokio::spawn(serve(listener, device, notes.clone()));
+        let task = tokio::spawn(serve(listener, device, permit, notes.clone()));
         Ok(Gate { port, notes, task })
     }
 
@@ -53,16 +58,23 @@ impl Gate {
 
     pub fn expect_a_login(&self) {
         self.notes.has_sent_a_proof.store(false, Ordering::SeqCst);
+        self.notes.has_lost_an_answer_to_a_proof.store(false, Ordering::SeqCst);
+        self.notes.last_fault.store(0, Ordering::SeqCst);
     }
 
     pub fn has_sent_a_proof(&self) -> bool {
         self.notes.has_sent_a_proof.load(Ordering::SeqCst)
     }
 
+    pub fn has_lost_an_answer_to_a_proof(&self) -> bool {
+        self.notes.has_lost_an_answer_to_a_proof.load(Ordering::SeqCst)
+    }
+
     pub fn last_fault(&self) -> Option<Fault> {
         match self.notes.last_fault.load(Ordering::SeqCst) {
             1 => Some(Fault::NoAnswer),
             2 => Some(Fault::UnusableAnswer),
+            3 => Some(Fault::NoPermit),
             _ => None,
         }
     }
@@ -74,29 +86,40 @@ impl Drop for Gate {
     }
 }
 
-async fn serve(listener: TcpListener, device: SocketAddrV4, notes: Arc<Notes>) {
-    let mut exchanges = JoinSet::new();
-    while let Ok((mut client, _)) = listener.accept().await {
-        while exchanges.try_join_next().is_some() {}
-        let notes = notes.clone();
-        exchanges.spawn(async move {
+async fn serve(listener: TcpListener, device: SocketAddrV4, permit: Permit, notes: Arc<Notes>) {
+    let permit = Arc::new(permit);
+    admit(listener, |mut client| {
+        let (permit, notes) = (permit.clone(), notes.clone());
+        async move {
             notes.last_fault.store(0, Ordering::SeqCst);
-            let fault = match timeout(LONGEST_EXCHANGE, exchange(&mut client, device, &notes)).await {
+            let fault = match timeout(LONGEST_EXCHANGE, exchange(&mut client, device, &permit, &notes)).await {
                 Ok(Ok(())) => return,
+                Ok(Err(error)) if error.kind() == ErrorKind::PermissionDenied => Fault::NoPermit,
                 Ok(Err(error)) if error.kind() == ErrorKind::InvalidData => Fault::UnusableAnswer,
                 _ => Fault::NoAnswer,
             };
             notes.last_fault.store(fault as u8, Ordering::SeqCst);
-        });
+        }
+    })
+    .await;
+}
+
+async fn admit<Work: Future<Output = ()> + Send + 'static>(listener: TcpListener, work: impl Fn(TcpStream) -> Work) {
+    let mut exchanges = JoinSet::new();
+    while let Ok((client, _)) = listener.accept().await {
+        while exchanges.try_join_next().is_some() {}
+        if exchanges.len() < MOST_EXCHANGES {
+            exchanges.spawn(work(client));
+        }
     }
 }
 
-async fn exchange(client: &mut TcpStream, address: SocketAddrV4, notes: &Notes) -> io::Result<()> {
+async fn exchange(client: &mut TcpStream, address: SocketAddrV4, permit: &Permit, notes: &Notes) -> io::Result<()> {
     let (head, mut body) = read_head(client).await?;
     if !head.starts_with("POST ") {
         return Err(ErrorKind::InvalidData.into());
     }
-    let length = content_length(&head).unwrap_or(0);
+    let length = content_length(&head)?.unwrap_or(0);
     if length > LONGEST_REQUEST {
         return Err(ErrorKind::InvalidData.into());
     }
@@ -108,10 +131,15 @@ async fn exchange(client: &mut TcpStream, address: SocketAddrV4, notes: &Notes) 
 
     let mut device = TcpStream::connect(address).await?;
     if PROOFS.iter().any(|proof| contains(&request, proof)) {
+        if !permit.is_given().await {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
         notes.has_sent_a_proof.store(true, Ordering::SeqCst);
+        notes.has_lost_an_answer_to_a_proof.store(true, Ordering::SeqCst);
     }
     device.write_all(&request).await?;
     let (head, body) = read_head(&mut device).await?;
+    notes.has_lost_an_answer_to_a_proof.store(false, Ordering::SeqCst);
     if !is_final(&head) {
         return Err(ErrorKind::InvalidData.into());
     }
@@ -123,7 +151,7 @@ async fn exchange(client: &mut TcpStream, address: SocketAddrV4, notes: &Notes) 
     }
     client.write_all(without(&head, "connection").as_bytes()).await?;
     client.write_all(b"Connection: close\r\n\r\n").await?;
-    let length = content_length(&head).map_or(u64::MAX, |length| length as u64);
+    let length = content_length(&head)?.map_or(u64::MAX, |length| length as u64);
     let mut answer = body.as_slice().chain(device).take(length.min(LONGEST_ANSWER));
     let (mut from_client, mut to_client) = client.split();
     tokio::select! {
@@ -136,7 +164,7 @@ async fn exchange(client: &mut TcpStream, address: SocketAddrV4, notes: &Notes) 
 }
 
 async fn registration(head: &str, body: Vec<u8>, device: TcpStream) -> io::Result<String> {
-    let length = content_length(head).map(|length| length as u64).filter(|length| *length <= LONGEST_REGISTRATION);
+    let length = content_length(head)?.map(|length| length as u64).filter(|length| *length <= LONGEST_REGISTRATION);
     let length = length.ok_or(ErrorKind::InvalidData)?;
     let mut answer = Vec::new();
     body.as_slice().chain(device).take(length).read_to_end(&mut answer).await?;
@@ -179,8 +207,14 @@ async fn read_head(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<(String,
     }
 }
 
-fn content_length(head: &str) -> Option<usize> {
-    head.lines().find_map(|line| is_header(line, "content-length").then(|| line.split_once(':')?.1.trim().parse().ok())?)
+fn content_length(head: &str) -> io::Result<Option<usize>> {
+    let mut lengths = head.lines().filter(|line| is_header(line, "content-length"));
+    let Some(line) = lengths.next() else { return Ok(None) };
+    let length = line.split_once(':').and_then(|(_, length)| length.trim().parse().ok());
+    match (length, lengths.next()) {
+        (Some(length), None) => Ok(Some(length)),
+        _ => Err(ErrorKind::InvalidData.into()),
+    }
 }
 
 fn without(head: &str, name: &str) -> String {
@@ -217,5 +251,30 @@ mod tests {
         ] {
             assert!(asks_for_too_much_work(&refused), "{refused}");
         }
+    }
+    #[test]
+    fn an_answer_has_one_length() {
+        assert_eq!(content_length("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n").unwrap(), Some(2));
+        assert!(content_length("HTTP/1.1 200 OK\r\nContent-Length: 2\r\ncontent-length: 40\r\n").is_err());
+    }
+
+    #[tokio::test]
+    async fn only_a_few_connections_are_open_at_once() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _serving = tokio::spawn(admit(listener, |mut client| async move {
+            client.write_all(b"in").await.unwrap();
+            let _ = client.read_u8().await;
+        }));
+
+        let mut admitted = Vec::new();
+        for _ in 0..MOST_EXCHANGES {
+            let mut client = TcpStream::connect(address).await.unwrap();
+            client.read_exact(&mut [0; 2]).await.unwrap();
+            admitted.push(client);
+        }
+        let mut one_more = TcpStream::connect(address).await.unwrap();
+        let size = timeout(Duration::from_secs(10), one_more.read(&mut [0; 2])).await.expect("the gate closes it");
+        assert_eq!(size.unwrap_or_default(), 0);
     }
 }

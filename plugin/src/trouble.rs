@@ -13,6 +13,9 @@ pub enum Trouble {
     Locked,
     LoginRefused,
     LoginFailed,
+    LoginCut,
+    NotStored,
+    Closed,
     TooManyFailures,
     OtherPlugin,
     Unsupported(String),
@@ -28,17 +31,20 @@ impl Trouble {
         match self {
             Trouble::Locked => Some(LONG_HOLD),
             Trouble::WrongAccount => Some(ACCOUNT_HOLD),
-            Trouble::LoginRefused | Trouble::LoginFailed | Trouble::OtherPlugin | Trouble::Unsupported(_) => Some(SHORT_HOLD),
+            Trouble::LoginRefused | Trouble::LoginFailed | Trouble::LoginCut | Trouble::OtherPlugin | Trouble::Unsupported(_) => {
+                Some(SHORT_HOLD)
+            }
             _ => None,
         }
     }
 }
 
-const CODES: [(&str, Trouble); 4] = [
+const CODES: [(&str, Trouble); 5] = [
     ("account", Trouble::WrongAccount),
     ("locked", Trouble::Locked),
     ("refused", Trouble::LoginRefused),
     ("failed", Trouble::LoginFailed),
+    ("cut", Trouble::LoginCut),
 ];
 
 impl Trouble {
@@ -71,6 +77,9 @@ impl fmt::Display for Trouble {
                 "the login did not succeed; it is asked again in a quarter of an hour, so that it does not lock itself"
             }
             Trouble::OtherPlugin => "it is a Kasa device; use the plugin TP-Link Kasa for it",
+            Trouble::LoginCut => "the connection broke during the login; it is asked again in a while, so that it does not lock itself",
+            Trouble::NotStored => "it waits, because the storage of Reeve, which has to note each login, cannot be written",
+            Trouble::Closed => "it waits, because what the plugin noted about failed logins is damaged",
             Trouble::TooManyFailures => "it waits, because too many logins failed within the last half hour",
             Trouble::Unsupported(reason) => reason,
             Trouble::SessionEnded => "it ended the session",

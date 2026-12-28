@@ -35,7 +35,8 @@ impl Neighbourhood {
     }
 
     pub fn holds(&self, ip: Ipv4Addr) -> bool {
-        self.0.iter().any(|(own, mask)| own & mask == ip & mask) && !self.names_a_whole_network(ip)
+        let is_near = self.0.iter().any(|(own, mask)| own & mask == ip & mask);
+        is_near && !self.0.iter().any(|(own, _)| *own == ip) && !self.names_a_whole_network(ip)
     }
 
     pub fn names_a_whole_network(&self, ip: Ipv4Addr) -> bool {
@@ -85,7 +86,7 @@ mod tests {
         let own = Neighbourhood(vec![(ip("192.0.2.10"), ip("255.255.255.0")), (ip("10.0.0.5"), ip("255.255.255.255"))]);
 
         assert!(own.holds(ip("192.0.2.77")));
-        for foreign in ["203.0.113.5", "192.0.2.255", "192.0.2.0", "10.0.0.6"] {
+        for foreign in ["203.0.113.5", "192.0.2.10", "192.0.2.255", "192.0.2.0", "10.0.0.6"] {
             assert!(!own.holds(ip(foreign)), "{foreign}");
         }
         assert_eq!(own.broadcasts().collect::<Vec<_>>(), [ip("192.0.2.255")]);

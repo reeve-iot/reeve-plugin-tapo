@@ -181,6 +181,9 @@ impl Worker {
         if let Err(trouble) = session.renew().await {
             return Err(self.hold(trouble).await);
         }
+        if let Some(kept) = self.shared.kept() {
+            kept.holds.welcome(*self.found.address.ip()).await;
+        }
         self.session.as_mut().ok_or(Trouble::Unreachable)
     }
 

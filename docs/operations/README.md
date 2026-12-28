@@ -85,16 +85,19 @@ stay the same when the device gets another address or another name. The name is 
 | it rejected the TP-Link account | Correct the e-mail and the password. They are those of the account the device was set up with, also when the device is shared with another account. |
 | it has locked itself after too many failed logins | Correct the e-mail and the password, and wait an hour. |
 | it refused the login | Turn Third-Party Compatibility off in the Tapo app (Me, Third-Party Services), or off and on again. |
-| Too many logins failed within half an hour | Correct the e-mail and the password. Without a change, new devices are signed in to again after half an hour. Devices that are signed in go on. |
+| Too many logins failed within half an hour | Correct the e-mail and the password. Without a change, new devices are signed in to again after half an hour. Devices that signed in within the last 30 days go on; one of them at a new address waits like a new device. |
 | the login did not succeed | Check that the device works in the Tapo app. It is asked again after a quarter of an hour. |
 | it is a Kasa device | Use the plugin TP-Link Kasa, and remove the address here. |
+| the connection broke during the login | Nothing. A device that signed in before is asked again after a minute the first time, any other after a quarter of an hour. |
+| the storage of Reeve, which has to note each login, cannot be written | Make room for the storage of Reeve. The plugin signs in to nothing before. |
+| What the plugin noted about failed logins is damaged | Nothing. The plugin signs in again after an hour. |
 | Grant the permission storage | Grant it on the permissions page of the plugin. |
 | its firmware offers only the old login | Update the firmware in the Tapo app. |
 | No devices found | Enter the addresses of the devices, see [above](#when-broadcasts-do-not-reach-the-devices). |
 
-A device that rejects the account is asked again after half an hour, one that refuses or breaks off the login after a quarter of an
+A device that rejects the account is asked again after half an hour, one that refuses the login after a quarter of an
 hour, and one that locked itself after an hour. A restart does not shorten that. After a change of the e-mail or the password
-every device is asked at once.
+every device is asked at once, except in 1 of 16 cases, in which the change goes unnoticed and the wait stays as it is.
 
 ## Replicas
 

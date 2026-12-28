@@ -25,7 +25,7 @@ struct Served {
 
 impl Memory {
     pub async fn load(store: Arc<Store>) -> Result<Memory> {
-        let mut served = parse(&store.read(NAME).await?);
+        let mut served = parse(&store.read(NAME).await?.unwrap_or_default());
         let oldest = today().saturating_sub(KEPT_DAYS);
         served.retain(|_, device| device.day >= oldest);
         Ok(Memory { store, served: Mutex::new(served), saving: tokio::sync::Mutex::default() })

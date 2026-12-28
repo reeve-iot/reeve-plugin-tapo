@@ -766,7 +766,7 @@ fn a_button_without_a_log_costs_the_others_no_press() {
     let harness = plugin();
     let instance = harness.create(configured(&[&hub]));
     instance.start().unwrap();
-    wait_until("the log is read", || hub.requests().iter().any(|request| request.contains("get_trigger_logs")));
+    wait_until("the empty log is read often enough", || log_reads(&hub) >= 8);
 
     hub.face().logs.push(json!({"id": 1, "timestamp": 1_800_000_001, "eventId": "x", "event": "singleClick"}));
 
@@ -903,10 +903,16 @@ fn a_failed_login_is_remembered_over_restarts_and_by_the_other_replicas() {
         wait_health(&instance, message);
         instance.stop().unwrap();
     };
+    start(PASSWORD, "1 device.");
+    let salt = STANDARD.encode([0; 16]);
+    let empty = json!({"salt": salt, "mark": 0, "closedUntil": 0, "held": {}, "failures": [], "known": {}});
+    let (key, _) = holds_in(&stored);
+    stored.lock().unwrap().insert(key, STANDARD.encode(empty.to_string()));
+    let attempts = device.login_attempts();
     for _ in 0..5 {
         start("wrong", "rejected the TP-Link account");
     }
-    assert_eq!(device.login_attempts(), 1);
+    assert_eq!(device.login_attempts(), attempts + 1);
 
     start(PASSWORD, "1 device.");
 
@@ -1162,4 +1168,197 @@ fn a_device_that_asks_for_endless_work_costs_the_others_nothing() {
     wait_health(&instance, &format!("{}: its answer cannot be read", addresses[1]));
     switch_socket(&instance, true).unwrap();
     instance.stop().unwrap();
+}
+
+fn holds_in(stored: &Stored) -> (String, Value) {
+    let stored = stored.lock().unwrap();
+    let (key, data) = stored.iter().find(|(key, _)| key.starts_with("holds/")).expect("the holds are stored");
+    (key.clone(), serde_json::from_slice(&STANDARD.decode(data).unwrap()).unwrap())
+}
+
+fn rest_of(stored: &Stored) -> u64 {
+    let (_, holds) = holds_in(stored);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    holds["held"].as_object().unwrap().values().map(|hold| hold["until"].as_u64().unwrap().saturating_sub(now)).max().unwrap_or(0)
+}
+
+#[test]
+fn damaged_notes_about_logins_are_named_and_no_device_is_signed_in_to() {
+    let device = simulate(Model::Plug);
+    let stored = Stored::default();
+    let start = |message: &str| {
+        let harness = plugin_that_remembers(Arc::new(AtomicBool::new(true)), stored.clone());
+        let instance = harness.create(configured(&[&device]));
+        instance.start().unwrap();
+        wait_health(&instance, message);
+        instance.stop().unwrap();
+    };
+    start("1 device.");
+    let (proofs, (key, whole)) = (device.proofs(), holds_in(&stored));
+    let mut without_salt = whole.clone();
+    without_salt.as_object_mut().unwrap().remove("salt");
+    let text = whole.to_string();
+    for damaged in [&text[..text.len() / 2], "", &without_salt.to_string()] {
+        stored.lock().unwrap().insert(key.clone(), STANDARD.encode(damaged));
+        start("about failed logins is damaged");
+        start("about failed logins is damaged");
+    }
+    assert_eq!(device.proofs(), proofs);
+}
+
+#[test]
+fn no_proof_is_sent_while_it_cannot_be_noted() {
+    let device = simulate(Model::Plug);
+    let harness = plugin();
+    harness.answer("storage.put", |_: Value| Err::<Value, _>(Error::coded(codes::FAILED, "full")));
+    let instance = harness.create(configured(&[&device]));
+    instance.start().unwrap();
+
+    wait_health(&instance, "cannot be written");
+    searches(&harness, &instance, &device, 3);
+
+    assert_eq!(device.proofs(), 0);
+}
+
+#[test]
+fn a_stop_while_a_device_thinks_about_a_proof_does_not_lead_to_another_one() {
+    let device = simulate(Model::Plug);
+    device.think_about_proofs();
+    let stored = Stored::default();
+    for round in 0..4 {
+        let harness = plugin_that_remembers(Arc::new(AtomicBool::new(true)), stored.clone());
+        let instance = harness.create(configured(&[&device]));
+        instance.start().unwrap();
+        if round == 0 {
+            wait_until("the proof arrives", || device.proofs() == 1);
+        } else {
+            wait_health(&instance, "the connection broke during the login");
+        }
+        instance.stop().unwrap();
+    }
+    assert_eq!(device.proofs(), 1);
+    assert!(rest_of(&stored) > 10 * 60);
+}
+
+#[test]
+fn a_known_device_that_is_cut_off_once_rests_shortly() {
+    let device = simulate(Model::Plug);
+    let stored = Stored::default();
+    let start = |message: &str| {
+        let harness = plugin_that_remembers(Arc::new(AtomicBool::new(true)), stored.clone());
+        let instance = harness.create(configured(&[&device]));
+        instance.start().unwrap();
+        wait_health(&instance, message);
+        instance.stop().unwrap();
+    };
+    start("1 device.");
+    assert_eq!(rest_of(&stored), 0);
+    device.think_about_proofs();
+
+    start("the connection broke during the login");
+    assert!((1..=60).contains(&rest_of(&stored)));
+
+    let (key, mut holds) = holds_in(&stored);
+    holds["held"] = json!({});
+    stored.lock().unwrap().insert(key, STANDARD.encode(holds.to_string()));
+    start("the connection broke during the login");
+    assert!(rest_of(&stored) > 10 * 60);
+}
+
+#[test]
+fn two_lengths_of_one_answer_are_refused() {
+    let address = address();
+    let host = Host::start(address, |visitor, _| {
+        let _ = visitor.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 40\r\n\r\n{}");
+    });
+    announce(address, address, host.port);
+    let harness = plugin();
+    let instance = harness.create(listed(&[address]));
+    instance.start().unwrap();
+
+    wait_health(&instance, &format!("{address}: its answer cannot be read"));
+}
+
+fn hub_with(logs: Vec<Value>) -> Simulator {
+    let hub = simulate(Model::Hub);
+    hub.face().logs = logs;
+    hub
+}
+
+fn start_and_look<'a>(harness: &'a Harness, hub: &Simulator) -> Instance<'a> {
+    let instance = harness.create(configured(&[hub]));
+    instance.start().unwrap();
+    wait_until("the log is read", || log_reads(hub) > 0);
+    instance
+}
+
+#[test]
+fn a_log_that_was_shorter_for_a_while_replays_nothing() {
+    let old: Vec<Value> = (1..=100).map(|id| press(id, "singleClick")).collect();
+    let hub = hub_with(old.clone());
+    let harness = plugin();
+    let _instance = start_and_look(&harness, &hub);
+    hub.face().logs.truncate(10);
+    wait_for_another_look(&hub);
+    hub.face().logs = old;
+    wait_for_another_look(&hub);
+
+    hub.face().logs.push(press(101, "doubleClick"));
+
+    let event = wait(&harness, "device.event", |_| true);
+    assert_eq!(event["event"]["eventType"], "button.doubleClick");
+    assert_eq!(events(&harness).len(), 1);
+}
+
+#[test]
+fn a_log_that_is_empty_once_at_the_start_replays_nothing() {
+    let hub = hub_with((1..=30).map(|id| press(id, "singleClick")).collect());
+    hub.face().empty_looks_at_logs = 1;
+    let harness = plugin();
+    let _instance = start_and_look(&harness, &hub);
+    wait_for_another_look(&hub);
+
+    hub.face().logs.push(press(31, "doubleClick"));
+
+    let event = wait(&harness, "device.event", |_| true);
+    assert_eq!(event["event"]["eventType"], "button.doubleClick");
+    assert_eq!(events(&harness).len(), 1);
+}
+
+#[test]
+fn a_log_that_starts_again_at_one_loses_no_press() {
+    let hub = hub_with(vec![press(50, "singleClick")]);
+    let harness = plugin();
+    let _instance = start_and_look(&harness, &hub);
+    let later = json!({"id": 1, "timestamp": 1_800_000_500, "eventId": "x", "event": "doubleClick"});
+
+    hub.face().logs = vec![later];
+
+    assert_eq!(wait(&harness, "device.event", |_| true)["event"]["eventType"], "button.doubleClick");
+}
+
+#[test]
+fn the_first_press_ever_arrives() {
+    let hub = hub_with(Vec::new());
+    let harness = plugin();
+    let _instance = start_and_look(&harness, &hub);
+    wait_for_another_look(&hub);
+    wait_for_another_look(&hub);
+
+    hub.face().logs = vec![json!({"id": 1, "timestamp": 1_000, "eventId": "x", "event": "singleClick"})];
+
+    wait(&harness, "device.event", |_| true);
+}
+
+#[test]
+fn presses_before_the_start_stay_unreported_below_an_unknown_entry() {
+    let hub = hub_with(vec![press(1, "singleClick"), press(2, "swipe")]);
+    let harness = plugin();
+    let _instance = start_and_look(&harness, &hub);
+    wait_for_another_look(&hub);
+
+    hub.face().logs.push(press(3, "doubleClick"));
+
+    wait(&harness, "device.event", |_| true);
+    assert_eq!(events(&harness), ["2027-01-15T08:00:03Z"]);
 }

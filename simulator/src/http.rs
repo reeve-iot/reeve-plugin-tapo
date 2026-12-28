@@ -53,6 +53,7 @@ async fn answer(device: &Device, request: Request<Incoming>) -> Option<Response<
     let cookie = cookie.and_then(|cookie| cookie.strip_prefix("TP_SESSIONID=")).unwrap_or_default().to_owned();
     let body = request.into_body().collect().await.ok()?.to_bytes();
 
+    device.think_about(&path, &body).await;
     let token = path.strip_prefix("/stok=").and_then(|rest| rest.strip_suffix("/ds"));
     let response = match (path.as_str(), token) {
         ("/", _) => ok(device.login(&body)?),

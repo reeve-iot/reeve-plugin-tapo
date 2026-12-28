@@ -11,7 +11,7 @@ use tokio::task::JoinSet;
 
 use crate::config::{Account, Config};
 use crate::devices;
-use crate::holds::Holds;
+use crate::holds::{Holds, Permit};
 use crate::lock;
 use crate::memory::Memory;
 use crate::reporter::Reporter;
@@ -59,13 +59,13 @@ struct Device {
 
 pub struct Kept {
     pub memory: Memory,
-    pub holds: Holds,
+    pub holds: Arc<Holds>,
 }
 
 impl Kept {
     async fn load(host: Host, account: &Account) -> Result<Kept> {
         let store = Arc::new(Store::open(host).await?);
-        Ok(Kept { memory: Memory::load(store.clone()).await?, holds: Holds::load(store, account).await? })
+        Ok(Kept { memory: Memory::load(store.clone()).await?, holds: Arc::new(Holds::load(store, account).await?) })
     }
 }
 
@@ -218,11 +218,14 @@ impl Shared {
             return Err(trouble.clone());
         }
         let holds = &self.kept().ok_or(Trouble::Unreachable)?.holds;
+        if holds.is_closed() {
+            return Err(Trouble::Closed);
+        }
         let ip = *found.address.ip();
         if let Some(trouble) = holds.on(ip) {
             return Err(trouble);
         }
-        let session = Session::open(&self.config.account, found).await;
+        let session = Session::open(&self.config.account, found, Permit { holds: holds.clone(), ip }).await;
         match &session {
             Ok(_) => holds.welcome(ip).await,
             Err(trouble) => holds.put(ip, trouble).await,
@@ -236,6 +239,7 @@ impl Shared {
         let gate = Arc::new(Semaphore::new(LOGINS_AT_ONCE));
         let mut logins = JoinSet::new();
         let mut waiting = 0;
+        let mut is_closed = false;
         for found in search.found {
             if self.pass_on(&found) {
                 continue;
@@ -250,11 +254,18 @@ impl Shared {
         while let Some(login) = logins.join_next().await {
             match login {
                 Ok((_, Err(Trouble::TooManyFailures))) => waiting += 1,
+                Ok((_, Err(Trouble::Closed))) => is_closed = true,
                 Ok((ip, Err(trouble))) => troubles.push(format!("{ip}: {trouble}.")),
                 _ => {}
             }
         }
         troubles.sort();
+        if is_closed {
+            troubles.insert(
+                0,
+                "What the plugin noted about failed logins is damaged, so it signs in to no device for an hour.".to_owned(),
+            );
+        }
         if waiting > 0 {
             troubles.insert(
                 0,
