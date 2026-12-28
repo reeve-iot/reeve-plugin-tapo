@@ -15,12 +15,16 @@ use crate::trouble::Trouble;
 
 const NAME: &str = "holds";
 const ROUNDS: u32 = 100_000;
+const MOST_FAILURES: usize = 5;
+const FAILURES_COUNT_FOR: u64 = 30 * 60;
 
 pub struct Holds {
     store: Arc<Store>,
     salt: String,
     mark: String,
     held: Mutex<BTreeMap<Ipv4Addr, (u64, Trouble)>>,
+    failures: Mutex<Vec<u64>>,
+    saving: tokio::sync::Mutex<()>,
 }
 
 impl Holds {
@@ -35,15 +39,26 @@ impl Holds {
             Some((ip.parse().ok()?, (hold["until"].as_u64()?.min(latest), trouble)))
         });
         let held = Mutex::new(held.collect());
-        Ok(Holds { store, salt, mark, held })
+        let failures = stored["failures"].as_array().into_iter().flatten().filter(|_| is_same_account);
+        let failures = Mutex::new(failures.filter_map(Value::as_u64).map(|at| at.min(now())).collect());
+        Ok(Holds { store, salt, mark, held, failures, saving: tokio::sync::Mutex::default() })
     }
 
     pub async fn put(&self, ip: Ipv4Addr, trouble: &Trouble) {
         let Some(time) = trouble.hold() else { return };
         lock(&self.held).insert(ip, (now() + time.as_secs(), trouble.clone()));
+        if trouble.is_a_failed_proof() {
+            lock(&self.failures).push(now());
+        }
         if trouble.code().is_some() {
             self.save().await;
         }
+    }
+
+    pub fn are_too_many(&self) -> bool {
+        let mut failures = lock(&self.failures);
+        failures.retain(|at| at + FAILURES_COUNT_FOR > now());
+        failures.len() >= MOST_FAILURES
     }
 
     pub fn on(&self, ip: Ipv4Addr) -> Option<Trouble> {
@@ -61,11 +76,12 @@ impl Holds {
     }
 
     async fn save(&self) {
+        let _turn = self.saving.lock().await;
         let held: serde_json::Map<String, Value> = lock(&self.held)
             .iter()
             .filter_map(|(ip, (until, trouble))| Some((ip.to_string(), json!({"until": until, "why": trouble.code()?}))))
             .collect();
-        let stored = json!({"salt": self.salt, "mark": self.mark, "held": held});
+        let stored = json!({"salt": self.salt, "mark": self.mark, "held": held, "failures": *lock(&self.failures)});
         self.store.write(NAME, stored.to_string().into_bytes()).await;
     }
 }

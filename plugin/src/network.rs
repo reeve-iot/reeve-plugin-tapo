@@ -22,7 +22,7 @@ use crate::trouble::Trouble;
 use crate::worker::{Order, Status, Turn, Worker};
 
 const MOST_DEVICES: usize = 128;
-const LOGINS_AT_ONCE: usize = 8;
+const LOGINS_AT_ONCE: usize = 4;
 const MOST_TROUBLES_NAMED: usize = 3;
 const FAREWELL: Duration = Duration::from_secs(2);
 const LOOK_FOR_A_CANCEL: Duration = Duration::from_millis(100);
@@ -234,6 +234,7 @@ impl Shared {
         let mut troubles = search.troubles;
         let gate = Arc::new(Semaphore::new(LOGINS_AT_ONCE));
         let mut logins = JoinSet::new();
+        let mut waiting = 0;
         for found in search.found {
             if self.pass_on(&found) {
                 continue;
@@ -246,15 +247,28 @@ impl Shared {
             });
         }
         while let Some(login) = logins.join_next().await {
-            if let Ok((ip, Err(trouble))) = login {
-                troubles.push(format!("{ip}: {trouble}."));
+            match login {
+                Ok((_, Err(Trouble::TooManyFailures))) => waiting += 1,
+                Ok((ip, Err(trouble))) => troubles.push(format!("{ip}: {trouble}.")),
+                _ => {}
             }
         }
         troubles.sort();
+        if waiting > 0 {
+            troubles.insert(
+                0,
+                format!("Too many logins failed within half an hour, so {waiting} new devices wait. Check the account."),
+            );
+        }
         troubles
     }
 
     async fn greet(self: &Arc<Self>, found: &Found) -> Result<(), Trouble> {
+        if self.kept().is_some_and(|kept| {
+            found.trouble.is_none() && kept.holds.on(*found.address.ip()).is_none() && kept.holds.are_too_many()
+        }) {
+            return Err(Trouble::TooManyFailures);
+        }
         let session = self.sign_in(found).await?;
         self.admit(session, found)
     }

@@ -45,7 +45,7 @@ The holder searches when it starts, every 5 minutes, after a resync and when a d
 between two searches. It asks by broadcast on each network interface and each listed address by itself, and listens for 7
 seconds. An answer counts only
 when it comes from a network of this machine, or from the listed address that was asked. A new address is signed in to, at most
-8 at once. **What a device is comes from the device itself after the login, never
+4 at once. **What a device is comes from the device itself after the login, never
 from its announcement**: the MAC address in its device information is its identity, and its list of components tells a plug from a
 strip and a hub.
 
@@ -58,7 +58,8 @@ answers at the address of a worker, it becomes a device of its own.
 
 The crate `tapo` never connects to a device itself. Each session has a gate, a listener on the loopback interface that passes
 one request at a time on to the one device of the session. It ends an answer after 1 MiB, treats a redirect as an error, and
-notes when a login has sent its proof.
+notes when a login has sent its proof. It reads the answer that begins a TPAP login itself, and passes it on only when the work
+it asks for is bounded.
 
 ## State and commands
 
@@ -81,8 +82,10 @@ twice, also when the log was empty in between.
 | The account is rejected | offline, and left alone for 30 minutes |
 | A device has locked itself | offline, and left alone for an hour |
 | A device refuses the login, breaks it off after the plugin sent its proof, or ends a session at once | offline, and left alone for 15 minutes |
+| Five logins fail within half an hour | no new address is signed in to for the rest of it; known devices go on |
 | The plugin restarts, or another replica takes over | the device is left alone for the rest of the time |
 | The storage cannot be read | no device is signed in to until it can |
+| A device asks for more than 100,000 rounds of a key derivation | the login ends before the work begins |
 | A device sends an answer without an end, or a redirect | the answer is cut off, and counts as none |
 | A device becomes offline | a line in the log, once for each reason; the plugin searches for it |
 | A device behind a hub does not answer the hub | that device is offline, the others are not |

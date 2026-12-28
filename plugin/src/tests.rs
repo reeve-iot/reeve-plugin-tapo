@@ -800,11 +800,11 @@ struct Host {
 }
 
 impl Host {
-    fn start(address: Ipv4Addr, answer: impl Fn(&mut TcpStream) + Send + 'static) -> Host {
+    fn start(address: Ipv4Addr, answer: impl Fn(&mut TcpStream, &str) + Send + 'static) -> Host {
         Host::start_at(address, 0, answer)
     }
 
-    fn start_at(address: Ipv4Addr, port: u16, answer: impl Fn(&mut TcpStream) + Send + 'static) -> Host {
+    fn start_at(address: Ipv4Addr, port: u16, answer: impl Fn(&mut TcpStream, &str) + Send + 'static) -> Host {
         let listener = TcpListener::bind((address, port)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let visits = Arc::new(AtomicUsize::new(0));
@@ -812,8 +812,9 @@ impl Host {
         std::thread::spawn(move || {
             for mut visitor in listener.incoming().flatten() {
                 counted.fetch_add(1, Ordering::SeqCst);
-                let _ = visitor.read(&mut [0; 4096]);
-                answer(&mut visitor);
+                let mut request = [0; 4096];
+                let size = visitor.read(&mut request).unwrap_or_default();
+                answer(&mut visitor, &String::from_utf8_lossy(&request[..size]));
             }
         });
         Host { port, visits }
@@ -833,7 +834,7 @@ fn listed(addresses: &[Ipv4Addr]) -> Value {
 fn an_endless_answer_is_cut_off() {
     let sent = Arc::new(AtomicUsize::new(0));
     let (address, counted) = (address(), sent.clone());
-    let host = Host::start(address, move |visitor| {
+    let host = Host::start(address, move |visitor, _| {
         let _ = visitor.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
         let block = [b"10000\r\n".as_slice(), &[b' '; 0x10000], b"\r\n"].concat();
         while visitor.write_all(&block).is_ok() {
@@ -855,9 +856,9 @@ fn an_endless_answer_is_cut_off() {
 fn a_redirect_is_not_followed() {
     for status in ["302 Found", "307 Temporary Redirect", "103 Early Hints"] {
         let (address, trap_address) = (address(), address());
-        let trap = Host::start(trap_address, |_| {});
+        let trap = Host::start(trap_address, |_, _| {});
         let trap_port = trap.port;
-        let host = Host::start(address, move |visitor| {
+        let host = Host::start(address, move |visitor, _| {
             let target = format!("http://{trap_address}:{trap_port}/internal/admin");
             let _ = write!(visitor, "HTTP/1.1 {status}\r\nLocation: {target}\r\nContent-Length: 0\r\n\r\n");
         });
@@ -877,7 +878,7 @@ fn a_redirect_is_not_followed() {
 #[test]
 fn an_answer_from_another_address_is_ignored() {
     let (asked, answering) = (address(), address());
-    let host = Host::start(answering, |_| {});
+    let host = Host::start(answering, |_, _| {});
     announce(asked, answering, host.port);
     let harness = plugin();
     let instance = harness.create(listed(&[asked]));
@@ -1051,7 +1052,7 @@ fn a_name_that_leads_to_this_machine_is_refused() {
 fn no_request_goes_to_the_proxy_of_the_environment() {
     const CHILD: &str = "TAPO_TEST_WITH_A_PROXY";
     if std::env::var_os(CHILD).is_none() {
-        let proxy = Host::start(Ipv4Addr::LOCALHOST, |_| {});
+        let proxy = Host::start(Ipv4Addr::LOCALHOST, |_, _| {});
         let name = "tests::no_request_goes_to_the_proxy_of_the_environment";
         let address = format!("http://127.0.0.1:{}", proxy.port);
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
@@ -1081,7 +1082,7 @@ fn a_resync_does_not_hurry_the_next_login() {
     state(&harness, "tapo-5c628b010204", |_| true);
     gone.power_off();
     availability(&harness, ID, false);
-    let broken = Host::start_at(gone.address(), gone.port(), |_| {});
+    let broken = Host::start_at(gone.address(), gone.port(), |_, _| {});
     wait_until("a login is tried", || broken.visits() > 0);
     let (visits, polls) = (broken.visits(), other.requests().len());
 
@@ -1091,4 +1092,73 @@ fn a_resync_does_not_hurry_the_next_login() {
     });
 
     assert!(broken.visits() - visits < 30, "{} logins", broken.visits() - visits);
+}
+
+#[test]
+fn many_failed_logins_stop_the_search_for_new_devices_only() {
+    let known = simulate(Model::Plug);
+    let strangers: Vec<Simulator> = (0..12)
+        .map(|_| {
+            simulate_with(Model::Plug, |options| {
+                options.password = "guessed".into();
+                options.answers_discovery = true;
+            })
+        })
+        .collect();
+    let stored = Stored::default();
+    let harness = plugin_that_remembers(Arc::new(AtomicBool::new(true)), stored.clone());
+    let all: Vec<&Simulator> = std::iter::once(&known).chain(&strangers).collect();
+    strangers.iter().for_each(Simulator::power_off);
+    let instance = harness.create(configured(&all));
+    instance.start().unwrap();
+    state(&harness, ID, |_| true);
+
+    strangers.iter().for_each(|stranger| stranger.power_on().unwrap());
+    wait_health(&instance, "Too many logins failed within half an hour");
+    searches(&harness, &instance, &known, 4);
+
+    let guesses = || strangers.iter().map(Simulator::login_attempts).sum::<usize>();
+    let before = guesses();
+    assert!((5..=8).contains(&before), "{before} logins");
+    switch_socket(&instance, true).unwrap();
+    instance.stop().unwrap();
+
+    let harness = plugin_that_remembers(Arc::new(AtomicBool::new(true)), stored);
+    let instance = harness.create(configured(&all));
+    instance.start().unwrap();
+    wait_health(&instance, "Too many logins failed within half an hour");
+    assert_eq!(guesses(), before);
+}
+
+#[test]
+fn a_device_that_asks_for_endless_work_costs_the_others_nothing() {
+    let good = simulate(Model::Plug);
+    let mut addresses = vec![good.address()];
+    for _ in 0..3 {
+        let hostile = address();
+        let host = Host::start(hostile, |visitor, request| {
+            let port = visitor.local_addr().unwrap().port();
+            let random = STANDARD.encode([7; 32]);
+            let shadow = json!({"passwd_id": 5, "passwd_salt": "$5$abcdefgh$", "passwd_rounds": 999_999_999});
+            let result = match request.contains("pake_register") {
+                true => json!({
+                    "dev_random": random, "dev_salt": random, "dev_share": random, "cipher_suites": 1, "iterations": 1000,
+                    "encryption": "aes_128_ccm", "extra_crypt": {"type": "password_shadow", "params": shadow},
+                }),
+                false => json!({"mac": MAC, "tpap": {"dac": 0, "noc": 0, "pake": [2], "port": port, "tls": 0}}),
+            };
+            let body = json!({"error_code": 0, "result": result}).to_string();
+            let _ = write!(visitor, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        });
+        announce(hostile, hostile, host.port);
+        addresses.push(hostile);
+    }
+    let harness = plugin();
+    let instance = harness.create(listed(&addresses));
+    instance.start().unwrap();
+
+    state(&harness, ID, |_| true);
+    wait_health(&instance, &format!("{}: its answer cannot be read", addresses[1]));
+    switch_socket(&instance, true).unwrap();
+    instance.stop().unwrap();
 }

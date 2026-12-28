@@ -14,6 +14,7 @@ const KEPT_DAYS: u64 = 30;
 pub struct Memory {
     store: Arc<Store>,
     served: Mutex<BTreeMap<String, Served>>,
+    saving: tokio::sync::Mutex<()>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -27,7 +28,7 @@ impl Memory {
         let mut served = parse(&store.read(NAME).await?);
         let oldest = today().saturating_sub(KEPT_DAYS);
         served.retain(|_, device| device.day >= oldest);
-        Ok(Memory { store, served: Mutex::new(served) })
+        Ok(Memory { store, served: Mutex::new(served), saving: tokio::sync::Mutex::default() })
     }
 
     pub fn remembered(&self) -> Vec<(String, String)> {
@@ -35,6 +36,7 @@ impl Memory {
     }
 
     pub async fn remember(&self, sources: &[(String, String)]) {
+        let _turn = self.saving.lock().await;
         let day = today();
         let bytes = {
             let mut served = lock(&self.served);

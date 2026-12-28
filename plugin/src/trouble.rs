@@ -13,6 +13,7 @@ pub enum Trouble {
     Locked,
     LoginRefused,
     LoginFailed,
+    TooManyFailures,
     OtherPlugin,
     Unsupported(String),
     SessionEnded,
@@ -45,6 +46,10 @@ impl Trouble {
         CODES.iter().find(|(_, trouble)| trouble == self).map(|(code, _)| *code)
     }
 
+    pub fn is_a_failed_proof(&self) -> bool {
+        matches!(self, Trouble::WrongAccount | Trouble::LoginFailed | Trouble::Locked)
+    }
+
     pub fn from_code(code: &str) -> Option<Trouble> {
         CODES.iter().find(|(known, _)| *known == code).map(|(_, trouble)| trouble.clone())
     }
@@ -66,6 +71,7 @@ impl fmt::Display for Trouble {
                 "the login did not succeed; it is asked again in a quarter of an hour, so that it does not lock itself"
             }
             Trouble::OtherPlugin => "it is a Kasa device; use the plugin TP-Link Kasa for it",
+            Trouble::TooManyFailures => "it waits, because too many logins failed within the last half hour",
             Trouble::Unsupported(reason) => reason,
             Trouble::SessionEnded => "it ended the session",
             Trouble::Refused(reason) => return write!(f, "it refused the request ({reason})"),

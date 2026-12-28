@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
+use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
@@ -13,7 +14,10 @@ const LONGEST_HEAD: usize = 16 * 1024;
 const LONGEST_REQUEST: usize = 256 * 1024;
 const LONGEST_ANSWER: u64 = 1024 * 1024;
 const LONGEST_EXCHANGE: Duration = Duration::from_secs(20);
+const LONGEST_REGISTRATION: u64 = 64 * 1024;
+const MOST_ROUNDS: f64 = 100_000.0;
 const HEAD_END: &[u8] = b"\r\n\r\n";
+const REGISTRATION: &[u8] = b"pake_register";
 const PROOFS: [&[u8]; 2] = [b"/app/handshake2", b"pake_share"];
 
 pub struct Gate {
@@ -103,13 +107,19 @@ async fn exchange(client: &mut TcpStream, address: SocketAddrV4, notes: &Notes) 
     let request = [without(&head, "host").as_bytes(), format!("Host: {address}").as_bytes(), HEAD_END, &body].concat();
 
     let mut device = TcpStream::connect(address).await?;
-    if PROOFS.iter().any(|proof| request.windows(proof.len()).any(|part| part == *proof)) {
+    if PROOFS.iter().any(|proof| contains(&request, proof)) {
         notes.has_sent_a_proof.store(true, Ordering::SeqCst);
     }
     device.write_all(&request).await?;
     let (head, body) = read_head(&mut device).await?;
     if !is_final(&head) {
         return Err(ErrorKind::InvalidData.into());
+    }
+    if contains(&request, REGISTRATION) {
+        let answer = registration(&head, body, device).await?;
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.len());
+        client.write_all(head.as_bytes()).await?;
+        return client.write_all(answer.as_bytes()).await;
     }
     client.write_all(without(&head, "connection").as_bytes()).await?;
     client.write_all(b"Connection: close\r\n\r\n").await?;
@@ -123,6 +133,29 @@ async fn exchange(client: &mut TcpStream, address: SocketAddrV4, notes: &Notes) 
         },
         _ = from_client.read_u8() => Ok(()),
     }
+}
+
+async fn registration(head: &str, body: Vec<u8>, device: TcpStream) -> io::Result<String> {
+    let length = content_length(head).map(|length| length as u64).filter(|length| *length <= LONGEST_REGISTRATION);
+    let length = length.ok_or(ErrorKind::InvalidData)?;
+    let mut answer = Vec::new();
+    body.as_slice().chain(device).take(length).read_to_end(&mut answer).await?;
+    let answer: Value = serde_json::from_slice(&answer).map_err(|_| ErrorKind::InvalidData)?;
+    if asks_for_too_much_work(&answer) { Err(ErrorKind::InvalidData.into()) } else { Ok(answer.to_string()) }
+}
+
+fn asks_for_too_much_work(answer: &Value) -> bool {
+    match answer {
+        Value::Number(number) => number.as_f64().is_none_or(|number| number > MOST_ROUNDS),
+        Value::Array(parts) => parts.iter().any(asks_for_too_much_work),
+        Value::Object(parts) => parts.values().any(asks_for_too_much_work),
+        Value::String(text) => text.contains("rounds="),
+        Value::Null | Value::Bool(_) => false,
+    }
+}
+
+fn contains(bytes: &[u8], wanted: &[u8]) -> bool {
+    bytes.windows(wanted.len()).any(|part| part == wanted)
 }
 
 async fn read_head(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<(String, Vec<u8>)> {
