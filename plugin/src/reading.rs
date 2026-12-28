@@ -1,6 +1,8 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
+const LONGEST_NAME: usize = 64;
+const LONGEST_ID: usize = 64;
 const USUAL_KELVINS: (u16, u16) = (2500, 6500);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,7 +127,7 @@ impl Reading {
     }
 
     pub fn of_hub_child(child: &Value) -> Option<Reading> {
-        let wire_id = child["device_id"].as_str()?.to_owned();
+        let wire_id = child["device_id"].as_str().filter(|id| id.len() <= LONGEST_ID)?.to_owned();
         let is_online = child["status"].as_str().is_none_or(|status| status == "online");
         let battery = Battery {
             is_low: child["at_low_battery"].as_bool(),
@@ -156,7 +158,12 @@ impl Reading {
 pub fn name(info: &Value) -> String {
     let nickname = info["nickname"].as_str().and_then(|text| STANDARD.decode(text).ok());
     let nickname = nickname.and_then(|bytes| String::from_utf8(bytes).ok()).filter(|name| !name.trim().is_empty());
-    nickname.unwrap_or_else(|| info["model"].as_str().map_or_else(|| "Tapo".to_owned(), |model| format!("Tapo {model}")))
+    let model = || info["model"].as_str().map_or_else(|| "Tapo".to_owned(), |model| format!("Tapo {model}"));
+    bounded(&nickname.unwrap_or_else(model))
+}
+
+pub fn bounded(name: &str) -> String {
+    name.chars().take(LONGEST_NAME).collect()
 }
 
 fn socket(index: usize, child: &Value) -> Option<Socket> {

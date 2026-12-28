@@ -104,6 +104,9 @@ counts as empty after three readings. The plugin reads as many as 10 pages of 20
 | The instance stops during a command | the command fails and says whether it was sent |
 | Reeve does not take a report | a line in the log, once until Reeve takes a report of the device again; the next poll reports again |
 | More than 256 answers to one question | the search is cut off and says so |
+| A device turns out to be a Kasa device after the login | it is left to the plugin TP-Link Kasa and named in the health |
+| A strip names more than 10 sockets, or a hub more than 64 devices | offline with that reason, and asked again after 15 minutes at the latest |
+| A name is longer than 64 characters | the rest of it is left out |
 | More than 128 devices | the others are named in the health |
 
 ## Rules for contributors
@@ -112,7 +115,7 @@ counts as empty after three readings. The plugin reads as many as 10 pages of 20
 - A failed login puts a hold on the address, which outlives the process. Every login goes through `Shared::sign_in` or
   `Worker::renewed`, and keeps to one at a time; devices lock themselves after a number of failed ones.
 - Nothing connects to a device except the gate, and to no address that `may_be_a_device` refuses.
-- Nothing about a device is taken from an announcement except its address and the first guess at its kind.
+- Nothing about a device is taken from an announcement except its address, the port of its login and the first guess at its kind.
 - The simulator shares no code with the plugin.
 - `reeve-plugin.json` carries the `declared` section, written by hand. Its configuration fields and the names that
   `plugin/src/config.rs` reads are the same.

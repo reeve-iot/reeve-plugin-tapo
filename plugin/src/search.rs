@@ -8,12 +8,16 @@ use tokio::task::JoinSet;
 
 use crate::addresses::{Neighbourhood, may_be_a_device};
 use crate::config::Config;
+use crate::reading::bounded;
 use crate::session::Kind;
 use crate::trouble::Trouble;
 
 const MOST_ANSWERS: usize = 256;
 const MOST_BROADCASTS: usize = 16;
+#[cfg(not(test))]
 const HTTP_PORT: u16 = 80;
+#[cfg(test)]
+const HTTP_PORT: u16 = 8080;
 const SERVED: [&str; 4] = ["SMART.TAPOPLUG", "SMART.TAPOSWITCH", "SMART.TAPOBULB", "SMART.TAPOHUB"];
 
 #[cfg(not(test))]
@@ -106,17 +110,17 @@ async fn ask(target: Ipv4Addr, neighbourhood: Option<Arc<Neighbourhood>>) -> Res
 fn read(ip: Ipv4Addr, message: &Value) -> Option<Found> {
     let result = &message["result"];
     let family = result["device_type"].as_str()?;
-    let model = result["device_model"].as_str().unwrap_or_default();
+    let model = &bounded(result["device_model"].as_str().unwrap_or_default());
     let scheme = &result["mgt_encrypt_schm"];
     let number = |value: &Value| value.as_u64().and_then(|port| u16::try_from(port).ok()).filter(|port| *port != 0);
     let port = number(&scheme["http_port"]).unwrap_or(HTTP_PORT);
     let is_served = SERVED.contains(&family) && scheme["is_support_https"] != true;
     let tpap = &result["tpap"];
     let is_other_tpap = tpap["tls"].as_u64().is_some_and(|tls| tls != 0) || number(&tpap["port"]).is_some_and(|own| own != port);
-    let trouble = if family.contains(".KASA") || family.starts_with("IOT.") {
-        Some(Trouble::OtherPlugin)
+    let trouble = if let Some(foreign) = foreign(family, model) {
+        Some(foreign)
     } else if !is_served {
-        Some(Trouble::Unsupported(format!("it is a {model}, which is not a plug, switch, light or hub that this plugin serves")))
+        Some(not_served(model))
     } else if result["factory_default"] == true {
         Some(Trouble::Unsupported("it is not set up; set it up in the Tapo app".to_owned()))
     } else if scheme["encrypt_type"] == "AES" {
@@ -134,6 +138,17 @@ fn read(ip: Ipv4Addr, message: &Value) -> Option<Found> {
         has_answered: true,
         trouble,
     })
+}
+
+pub fn foreign(family: &str, model: &str) -> Option<Trouble> {
+    if family.contains(".KASA") || family.starts_with("IOT.") {
+        return Some(Trouble::OtherPlugin);
+    }
+    (!SERVED.contains(&family)).then(|| not_served(&bounded(model)))
+}
+
+fn not_served(model: &str) -> Trouble {
+    Trouble::Unsupported(format!("it is a {model}, which is not a plug, switch, light or hub that this plugin serves"))
 }
 
 async fn resolve(name: &str) -> Option<Ipv4Addr> {

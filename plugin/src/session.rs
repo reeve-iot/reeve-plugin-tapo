@@ -14,11 +14,13 @@ use crate::config::Account;
 use crate::gate::{Fault, Gate};
 use crate::holds::Permit;
 use crate::reading::{self, Body, Meter, Reading};
-use crate::search::Found;
+use crate::search::{Found, foreign};
 use crate::trouble::Trouble;
 
 const PAGE: usize = 10;
 const MOST_PAGES: usize = 13;
+const MOST_SOCKETS: usize = 10;
+const MOST_BEHIND_A_HUB: usize = 64;
 const LOG_PAGE: usize = 20;
 const MOST_LOG_PAGES: usize = 10;
 const MOST_UNREADABLE: u64 = 32;
@@ -111,8 +113,12 @@ impl Session {
         let gate = Gate::open(found.address, permit).await.map_err(|_| Trouble::Unknown)?;
         let handler = login(&gate, Handler::connect(account, &gate, found.kind)).await?;
         let info = handler.info().await?;
-        let components = handler.components().await?;
+        holds.welcome(ip).await;
         let family = info["type"].as_str().unwrap_or_default();
+        if let Some(foreign) = foreign(family, info["model"].as_str().unwrap_or_default()) {
+            return Err(foreign);
+        }
+        let components = handler.components().await?;
         let actual = match components.contains("child_device") {
             true if family.contains("HUB") => Kind::Hub,
             true => Kind::Strip,
@@ -120,10 +126,7 @@ impl Session {
         };
         let handler = match actual == handler.kind() {
             true => handler,
-            false => {
-                holds.welcome(ip).await;
-                login(&gate, Handler::connect(account, &gate, actual)).await?
-            }
+            false => login(&gate, Handler::connect(account, &gate, actual)).await?,
         };
         let mac = normalised_mac(&info).ok_or(Trouble::Damaged)?;
         let name = reading::name(&info);
@@ -162,6 +165,8 @@ impl Session {
                 let info = strip.get_device_info_json().await?;
                 let list = strip.get_child_device_list_json().await?;
                 let children = list["child_device_list"].as_array().map(Vec::as_slice).unwrap_or_default();
+                let claimed = list["sum"].as_u64().and_then(|sum| usize::try_from(sum).ok()).unwrap_or(0);
+                Trouble::unless_more_than(MOST_SOCKETS, children.len().max(claimed))?;
                 let mut reading = self.checked(&info, Reading::of_strip(&self.mac, &info, children))?;
                 if with_meters && let Body::Outlet { sockets, meter } = &mut reading.body {
                     for socket in sockets.iter_mut() {
@@ -179,6 +184,7 @@ impl Session {
                     let part = list["child_device_list"].as_array().cloned().unwrap_or_default();
                     let is_last = part.len() < PAGE;
                     children.extend(part);
+                    Trouble::unless_more_than(MOST_BEHIND_A_HUB, children.len())?;
                     if is_last {
                         break;
                     }
