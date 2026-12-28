@@ -1451,3 +1451,79 @@ fn a_known_hub_that_is_signed_in_to_twice_and_cut_off_once_rests_shortly() {
     assert_eq!(hub.proofs(), proofs + 2);
     assert!((1..=60).contains(&rest_of(&stored)));
 }
+
+#[test]
+fn a_silent_kasa_device_is_left_to_the_other_plugin_and_its_login_is_no_failed_one() {
+    for login in [Login::Klap, Login::Tpap] {
+        let device = simulate_with(Model::KasaPlug, |options| {
+            options.login = login;
+            options.answers_discovery = false;
+            options.port = 8080;
+        });
+        let stored = Stored::default();
+        let harness = plugin_that_remembers(Arc::new(AtomicBool::new(true)), stored.clone());
+        let instance = harness.create(configured(&[&device]));
+        instance.start().unwrap();
+
+        wait_health(&instance, "use the plugin TP-Link Kasa");
+
+        let (_, holds) = holds_in(&stored);
+        assert_eq!((&holds["failures"], &holds["held"], device.proofs()), (&json!([]), &json!({}), 1), "{login:?}");
+        assert!(harness.asked::<Value>("device.discovered").is_empty(), "{login:?}");
+        instance.stop().unwrap();
+    }
+}
+
+#[test]
+fn a_long_name_is_cut_where_it_is_read() {
+    let long = "N".repeat(100_000);
+    for model in [Model::Plug, Model::PowerStrip] {
+        let device = simulate_with(model, |options| options.nickname = long.clone());
+        device.face().children.iter_mut().for_each(|child| child["nickname"] = json!(STANDARD.encode(&long)));
+        let stored = Stored::default();
+        let harness = plugin_that_remembers(Arc::new(AtomicBool::new(true)), stored.clone());
+        let instance = harness.create(configured(&[&device]));
+        instance.start().unwrap();
+        state(&harness, ID, |_| true);
+        wait_until("the device is remembered", || stored.lock().unwrap().keys().any(|key| key.starts_with("served/")));
+
+        assert_eq!(description(&harness, ID)["friendlyName"], long[..64]);
+        device.power_off();
+        wait_health(&instance, "it does not answer");
+
+        let is_long = |text: String| text.contains(&long[..65]);
+        assert!(!is_long(health(&instance).1) && !is_long(format!("{:?}", harness.log())), "{model:?}");
+        assert!(!is_long(format!("{:?}", harness.asked::<Value>("device.discovered"))), "{model:?}");
+        let served = stored.lock().unwrap().values().map(|data| STANDARD.decode(data).unwrap().len()).max().unwrap();
+        assert!(served < 1_000, "{model:?}: {served}");
+        instance.stop().unwrap();
+    }
+}
+
+#[test]
+fn a_device_that_names_more_children_than_any_has_is_not_polled() {
+    for model in [Model::PowerStrip, Model::Hub] {
+        let device = simulate(model);
+        {
+            let mut face = device.face();
+            let child = face.children[0].clone();
+            face.children = (0..100)
+                .map(|number| {
+                    let mut child = child.clone();
+                    child["device_id"] = json!(format!("80060000000000000000000000000000000000{number:02}"));
+                    child["position"] = json!(number + 1);
+                    child
+                })
+                .collect();
+        }
+        let harness = plugin();
+        let instance = harness.create(configured(&[&device]));
+        instance.start().unwrap();
+
+        wait_health(&instance, "which no such device has");
+
+        assert!(device.requests().len() < 20, "{model:?}: {}", device.requests().len());
+        assert!(harness.asked::<Value>("device.state").is_empty(), "{model:?}");
+        instance.stop().unwrap();
+    }
+}

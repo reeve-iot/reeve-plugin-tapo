@@ -84,7 +84,7 @@ stay the same when the device gets another address or another name. The name is 
 | it does not answer | Check the power and the Wi-Fi reception of the device, and its address when it is listed. |
 | it rejected the TP-Link account | Correct the e-mail and the password. They are those of the account the device was set up with, also when the device is shared with another account. |
 | it has locked itself after too many failed logins | Correct the e-mail and the password, and wait an hour. |
-| it refused the login | Turn Third-Party Compatibility off in the Tapo app (Me, Third-Party Services), or off and on again. |
+| it refused the login | For a Tapo device, turn Third-Party Compatibility off in the Tapo app (Me, Third-Party Services), or off and on again. For a Kasa device, use the plugin TP-Link Kasa. |
 | Too many logins failed within half an hour | Correct the e-mail and the password. Without a change, new devices are signed in to again after half an hour. Devices that signed in within the last 30 days go on; one of them at a new address waits like a new device. |
 | the login did not succeed | Check that the device works in the Tapo app. It is asked again after a quarter of an hour. |
 | it is a Kasa device | Use the plugin TP-Link Kasa, and remove the address here. |
