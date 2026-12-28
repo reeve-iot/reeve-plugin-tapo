@@ -1,0 +1,28 @@
+{
+  "pluginTypeId": "tapo",
+  "displayName": "TP-Link Tapo",
+  "description": "Control TP-Link Tapo devices directly over your home network, without the cloud.",
+  "version": "REPLACED_BY_CI",
+  "executable": "reeve-tapo",
+  "capabilities": [ "input" ],
+  "minSdkVersion": "1.16.0",
+  "permissions": [],
+  "declared": {
+    "schemaVersion": 1,
+    "factory": {
+      "displayName": "TP-Link Tapo",
+      "description": "Controls TP-Link Tapo devices over the local network.",
+      "category": "Input",
+      "configurationSchema": [],
+      "discoveryMatchers": [],
+      "requestedPermissions": [],
+      "requestedDeviceTypes": [],
+      "requestedHosts": [],
+      "supportsConfigFlow": false
+    },
+    "parts": {
+      "blocks": [],
+      "alertSubscribers": []
+    }
+  }
+}
