@@ -82,7 +82,7 @@ twice, also when the log was empty in between.
 | The account is rejected | offline, and left alone for 30 minutes |
 | A device has locked itself | offline, and left alone for an hour |
 | A device refuses the login, breaks it off after the plugin sent its proof, or ends a session at once | offline, and left alone for 15 minutes |
-| Five logins fail within half an hour | no new address is signed in to for the rest of it; known devices go on |
+| Five logins fail within half an hour | no new address is signed in to for the rest of it; addresses that signed in before go on, also after a restart |
 | The plugin restarts, or another replica takes over | the device is left alone for the rest of the time |
 | The storage cannot be read | no device is signed in to until it can |
 | A device asks for more than 100,000 rounds of a key derivation | the login ends before the work begins |

@@ -1126,6 +1126,7 @@ fn many_failed_logins_stop_the_search_for_new_devices_only() {
     let harness = plugin_that_remembers(Arc::new(AtomicBool::new(true)), stored);
     let instance = harness.create(configured(&all));
     instance.start().unwrap();
+    state(&harness, ID, |_| true);
     wait_health(&instance, "Too many logins failed within half an hour");
     assert_eq!(guesses(), before);
 }

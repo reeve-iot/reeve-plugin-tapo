@@ -149,7 +149,7 @@ fn asks_for_too_much_work(answer: &Value) -> bool {
         Value::Number(number) => number.as_f64().is_none_or(|number| number > MOST_ROUNDS),
         Value::Array(parts) => parts.iter().any(asks_for_too_much_work),
         Value::Object(parts) => parts.values().any(asks_for_too_much_work),
-        Value::String(text) => text.contains("rounds="),
+        Value::String(text) => text.contains("rounds=") || text.parse().is_ok_and(|number: f64| number > MOST_ROUNDS),
         Value::Null | Value::Bool(_) => false,
     }
 }
@@ -194,4 +194,28 @@ fn is_header(line: &str, name: &str) -> bool {
 fn is_final(head: &str) -> bool {
     let status = head.split_ascii_whitespace().nth(1).and_then(|status| status.parse::<u16>().ok());
     status.is_some_and(|status| (200..300).contains(&status) || (400..600).contains(&status))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_registration_may_ask_for_bounded_work_only() {
+        let shadow = |salt: &str, rounds: Value| {
+            let params = json!({"passwd_id": 5, "passwd_salt": salt, "passwd_rounds": rounds});
+            json!({"result": {"iterations": 5000, "extra_crypt": {"type": "password_shadow", "params": params}}})
+        };
+        assert!(!asks_for_too_much_work(&shadow("$5$abcdefgh$", json!(5000))));
+        for refused in [
+            shadow("$5$abcdefgh$", json!(999_999_999)),
+            shadow("$5$abcdefgh$", json!("999999999")),
+            shadow("$5$rounds=999999999$abcdefgh$", json!(5000)),
+            json!({"result": {"iterations": 4_000_000_000_u64}}),
+        ] {
+            assert!(asks_for_too_much_work(&refused), "{refused}");
+        }
+    }
 }

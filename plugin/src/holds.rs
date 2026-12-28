@@ -17,6 +17,8 @@ const NAME: &str = "holds";
 const ROUNDS: u32 = 100_000;
 const MOST_FAILURES: usize = 5;
 const FAILURES_COUNT_FOR: u64 = 30 * 60;
+const DAY: u64 = 24 * 60 * 60;
+const KNOWN_FOR: u64 = 30 * DAY;
 
 pub struct Holds {
     store: Arc<Store>,
@@ -24,6 +26,7 @@ pub struct Holds {
     mark: String,
     held: Mutex<BTreeMap<Ipv4Addr, (u64, Trouble)>>,
     failures: Mutex<Vec<u64>>,
+    known: Mutex<BTreeMap<Ipv4Addr, u64>>,
     saving: tokio::sync::Mutex<()>,
 }
 
@@ -41,7 +44,10 @@ impl Holds {
         let held = Mutex::new(held.collect());
         let failures = stored["failures"].as_array().into_iter().flatten().filter(|_| is_same_account);
         let failures = Mutex::new(failures.filter_map(Value::as_u64).map(|at| at.min(now())).collect());
-        Ok(Holds { store, salt, mark, held, failures, saving: tokio::sync::Mutex::default() })
+        let known = stored["known"].as_object().into_iter().flatten().filter(|_| is_same_account);
+        let known = known.filter_map(|(ip, at)| Some((ip.parse().ok()?, at.as_u64()?)));
+        let known = Mutex::new(known.filter(|(_, at)| at + KNOWN_FOR > now()).collect());
+        Ok(Holds { store, salt, mark, held, failures, known, saving: tokio::sync::Mutex::default() })
     }
 
     pub async fn put(&self, ip: Ipv4Addr, trouble: &Trouble) {
@@ -55,7 +61,25 @@ impl Holds {
         }
     }
 
-    pub fn are_too_many(&self) -> bool {
+    pub async fn welcome(&self, ip: Ipv4Addr) {
+        let is_news = {
+            let mut known = lock(&self.known);
+            let is_news = known.get(&ip).is_none_or(|at| at + DAY <= now());
+            if is_news {
+                known.insert(ip, now());
+            }
+            is_news
+        };
+        if is_news {
+            self.save().await;
+        }
+    }
+
+    pub fn keeps_out(&self, ip: Ipv4Addr) -> bool {
+        self.are_too_many() && !lock(&self.known).contains_key(&ip)
+    }
+
+    fn are_too_many(&self) -> bool {
         let mut failures = lock(&self.failures);
         failures.retain(|at| at + FAILURES_COUNT_FOR > now());
         failures.len() >= MOST_FAILURES
@@ -81,7 +105,10 @@ impl Holds {
             .iter()
             .filter_map(|(ip, (until, trouble))| Some((ip.to_string(), json!({"until": until, "why": trouble.code()?}))))
             .collect();
-        let stored = json!({"salt": self.salt, "mark": self.mark, "held": held, "failures": *lock(&self.failures)});
+        let known: serde_json::Map<String, Value> =
+            lock(&self.known).iter().map(|(ip, at)| (ip.to_string(), json!(at))).collect();
+        let stored =
+            json!({"salt": self.salt, "mark": self.mark, "held": held, "failures": *lock(&self.failures), "known": known});
         self.store.write(NAME, stored.to_string().into_bytes()).await;
     }
 }

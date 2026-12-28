@@ -223,8 +223,9 @@ impl Shared {
             return Err(trouble);
         }
         let session = Session::open(&self.config.account, found).await;
-        if let Err(trouble) = &session {
-            holds.put(ip, trouble).await;
+        match &session {
+            Ok(_) => holds.welcome(ip).await,
+            Err(trouble) => holds.put(ip, trouble).await,
         }
         session
     }
@@ -265,7 +266,7 @@ impl Shared {
 
     async fn greet(self: &Arc<Self>, found: &Found) -> Result<(), Trouble> {
         if self.kept().is_some_and(|kept| {
-            found.trouble.is_none() && kept.holds.on(*found.address.ip()).is_none() && kept.holds.are_too_many()
+            found.trouble.is_none() && kept.holds.on(*found.address.ip()).is_none() && kept.holds.keeps_out(*found.address.ip())
         }) {
             return Err(Trouble::TooManyFailures);
         }
