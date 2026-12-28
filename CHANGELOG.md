@@ -5,6 +5,8 @@ Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-28
+
 ### Added
 
 - The plugin for TP-Link Tapo plugs, power strips, wall switches, lights and hubs with their sensors, buttons, switches and
