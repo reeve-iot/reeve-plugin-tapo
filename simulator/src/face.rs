@@ -90,6 +90,7 @@ pub struct Face {
     pub usage: Value,
     pub logs: Vec<Value>,
     pub refuses_logs_of: Option<Value>,
+    pub empty_looks_at_logs: u32,
     pub obedience: Obedience,
     pub obeys_only: Option<usize>,
 }
@@ -128,6 +129,7 @@ impl Face {
             }),
             logs: Vec::new(),
             refuses_logs_of: None,
+            empty_looks_at_logs: 0,
             obedience: Obedience::default(),
             obeys_only: None,
         }
@@ -207,6 +209,8 @@ impl Face {
                 let size = params["page_size"].as_u64().unwrap_or(0) as usize;
                 let start = params["start_id"].as_u64().filter(|start| *start > 0).unwrap_or(u64::MAX);
                 let is_wanted = |log: &&Value| log["id"].as_u64().is_some_and(|id| id <= start);
+                let size = if self.empty_looks_at_logs > 0 { 0 } else { size };
+                self.empty_looks_at_logs = self.empty_looks_at_logs.saturating_sub(1);
                 let logs: Vec<Value> = self.logs.iter().rev().filter(is_wanted).take(size).cloned().collect();
                 let newest = logs.first().map_or(json!(0), |log| log["id"].clone());
                 Ok(json!({"start_id": newest, "sum": self.logs.len(), "logs": logs}))

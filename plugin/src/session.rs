@@ -12,9 +12,9 @@ use tapo::{
 use crate::commands::Change;
 use crate::config::Account;
 use crate::gate::{Fault, Gate};
+use crate::holds::Permit;
 use crate::reading::{self, Body, Meter, Reading};
 use crate::search::Found;
-use crate::store::now;
 use crate::trouble::Trouble;
 
 const PAGE: usize = 10;
@@ -22,7 +22,7 @@ const MOST_PAGES: usize = 13;
 const LOG_PAGE: usize = 20;
 const MOST_LOG_PAGES: usize = 10;
 const MOST_UNREADABLE: u64 = 32;
-const CLOCK_DIFFERENCE: u64 = 60;
+const EMPTY_LOOKS_THAT_COUNT: u32 = 3;
 
 #[cfg(not(test))]
 const REQUEST_TIME: Duration = Duration::from_secs(10);
@@ -63,10 +63,17 @@ pub struct Session {
     logs_seen: BTreeMap<String, Seen>,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Seen {
+    Empty(u32),
+    Unreadable,
+    UpTo(Last),
+}
+
 #[derive(Clone, Copy, Debug, Default)]
-struct Seen {
-    last: u64,
-    since: u64,
+struct Last {
+    seconds: i64,
+    id: u64,
     ends_unreadable: bool,
 }
 
@@ -97,8 +104,8 @@ pub enum PressKind {
 }
 
 impl Session {
-    pub async fn open(account: &Account, found: &Found) -> Result<Session, Trouble> {
-        let gate = Gate::open(found.address).await.map_err(|_| Trouble::Unknown)?;
+    pub async fn open(account: &Account, found: &Found, permit: Permit) -> Result<Session, Trouble> {
+        let gate = Gate::open(found.address, permit).await.map_err(|_| Trouble::Unknown)?;
         let handler = login(&gate, Handler::connect(account, &gate, found.kind)).await?;
         let info = handler.info().await?;
         let components = handler.components().await?;
@@ -263,12 +270,39 @@ struct News {
 
 impl Log<'_> {
     async fn read_after(&self, seen: Option<Seen>) -> Result<News, Trouble> {
-        let Some(mut seen) = seen else {
-            let newest = self.page(1, 0).await?.and_then(|page| page.first().map(|entry| entry.id));
-            let last = newest.unwrap_or(0);
-            let seen = Seen { last, since: if last == 0 { now() } else { 0 }, ends_unreadable: false };
-            return Ok(News { entries: Vec::new(), seen, is_cut_off: false });
+        if let Some(Seen::UpTo(last)) = seen {
+            return self.newer_than(last).await;
+        }
+        let newest = self.page(1, 0).await?.map(|page| page.into_iter().next());
+        let (seen, entries) = match (newest, seen) {
+            (None, _) => (Seen::Unreadable, Vec::new()),
+            (Some(None), Some(Seen::Empty(looks))) => (Seen::Empty(looks.saturating_add(1)), Vec::new()),
+            (Some(None), _) => (Seen::Empty(1), Vec::new()),
+            (Some(Some(_)), Some(Seen::Empty(looks))) if looks >= EMPTY_LOOKS_THAT_COUNT => {
+                return self.newer_than(Last::default()).await;
+            }
+            (Some(Some(newest)), Some(Seen::Unreadable)) => (up_to(&newest), self.above_the_unreadable().await?),
+            (Some(Some(newest)), _) => (up_to(&newest), Vec::new()),
         };
+        Ok(News { entries, seen, is_cut_off: false })
+    }
+
+    async fn above_the_unreadable(&self) -> Result<Vec<Entry>, Trouble> {
+        let mut entries = Vec::new();
+        for size in 1..=LOG_PAGE {
+            match self.page(size, 0).await? {
+                Some(page) if page.len() == size => entries = page,
+                Some(_) => break,
+                None => {
+                    entries.sort_by_key(place);
+                    return Ok(entries);
+                }
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    async fn newer_than(&self, mut last: Last) -> Result<News, Trouble> {
         let mut entries: Vec<Entry> = Vec::new();
         let mut is_cut_off = true;
         let mut start = 0;
@@ -278,13 +312,10 @@ impl Log<'_> {
                     let is_last = part.len() < LOG_PAGE;
                     (part, is_last)
                 }
-                None => (self.one_by_one(start, &mut seen).await?, false),
+                None => (self.one_by_one(start, &mut last).await?, false),
             };
-            if start == 0 {
-                seen.last = seen.last.min(part.first().map_or(seen.last, |newest| newest.id));
-            }
-            let is_fresh = |entry: &Entry| entry.id > seen.last && is_recent(entry, seen.since);
-            let reaches_the_known = part.is_empty() || part.iter().any(|entry| !is_fresh(entry));
+            let is_fresh = |entry: &Entry| place(entry) > (last.seconds, last.id);
+            let reaches_the_known = part.is_empty() || !part.iter().all(is_fresh);
             start = part.last().map_or(0, |entry| entry.id.saturating_sub(1));
             entries.extend(part.into_iter().filter(is_fresh));
             if is_last || reaches_the_known || start == 0 {
@@ -292,29 +323,29 @@ impl Log<'_> {
                 break;
             }
         }
-        entries.sort_by_key(|entry| entry.id);
+        entries.sort_by_key(place);
         entries.dedup_by_key(|entry| entry.id);
         if let Some(newest) = entries.last() {
-            seen = Seen { last: newest.id, since: 0, ..seen };
+            last = Last { seconds: newest.triggered_at.timestamp(), id: newest.id, ..last };
         }
-        Ok(News { entries, seen, is_cut_off })
+        Ok(News { entries, seen: Seen::UpTo(last), is_cut_off })
     }
 
-    async fn one_by_one(&self, start: u64, seen: &mut Seen) -> Result<Vec<Entry>, Trouble> {
+    async fn one_by_one(&self, start: u64, last: &mut Last) -> Result<Vec<Entry>, Trouble> {
         let mut entries: Vec<Entry> = Vec::new();
         let mut start = start;
         if start == 0 {
             let newest = self.page(1, 0).await?;
-            let was_unreadable = std::mem::replace(&mut seen.ends_unreadable, newest.is_none());
+            let was_unreadable = std::mem::replace(&mut last.ends_unreadable, newest.is_none());
             match newest {
                 Some(newest) => entries.extend(newest),
-                None if was_unreadable || seen.last == 0 => return Ok(entries),
+                None if was_unreadable || last.id == 0 => return Ok(entries),
                 None => {}
             }
-            start = entries.first().map_or(seen.last + MOST_UNREADABLE, |entry| entry.id.saturating_sub(1));
+            start = entries.first().map_or(last.id + MOST_UNREADABLE, |entry| entry.id.saturating_sub(1));
         }
         let mut unreadable = 0;
-        while start > seen.last && unreadable < MOST_UNREADABLE && entries.len() < LOG_PAGE {
+        while start > last.id && unreadable < MOST_UNREADABLE && entries.len() < LOG_PAGE {
             match self.page(1, start).await?.map(|page| page.into_iter().next()) {
                 Some(Some(entry)) => {
                     start = entry.id.saturating_sub(1);
@@ -336,8 +367,12 @@ impl Log<'_> {
     }
 }
 
-fn is_recent(entry: &Entry, since: u64) -> bool {
-    u64::try_from(entry.triggered_at.timestamp()).is_ok_and(|seconds| seconds + CLOCK_DIFFERENCE >= since)
+fn place(entry: &Entry) -> (i64, u64) {
+    (entry.triggered_at.timestamp(), entry.id)
+}
+
+fn up_to(entry: &Entry) -> Seen {
+    Seen::UpTo(Last { seconds: entry.triggered_at.timestamp(), id: entry.id, ends_unreadable: false })
 }
 
 impl Handler {
@@ -379,6 +414,7 @@ impl Handler {
 
 fn told_by(gate: &Gate, trouble: Trouble) -> Trouble {
     match (trouble, gate.last_fault()) {
+        (_, Some(Fault::NoPermit)) => Trouble::NotStored,
         (Trouble::Unreachable | Trouble::Damaged | Trouble::Unknown, Some(Fault::NoAnswer)) => Trouble::Unreachable,
         (Trouble::Unreachable | Trouble::Damaged | Trouble::Unknown, Some(Fault::UnusableAnswer)) => Trouble::Damaged,
         (trouble, _) => trouble,
@@ -388,6 +424,8 @@ fn told_by(gate: &Gate, trouble: Trouble) -> Trouble {
 async fn login<T>(gate: &Gate, work: impl Future<Output = Result<T, Error>>) -> Result<T, Trouble> {
     gate.expect_a_login();
     work.await.map_err(|error| match told_by(gate, Trouble::from(error)) {
+        Trouble::NotStored => Trouble::NotStored,
+        _ if gate.has_lost_an_answer_to_a_proof() => Trouble::LoginCut,
         trouble if trouble.hold().is_none() && gate.has_sent_a_proof() => Trouble::LoginFailed,
         trouble => trouble,
     })
