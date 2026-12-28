@@ -97,6 +97,19 @@ impl Kept {
         }
     }
 
+    fn clear(&mut self, ip: Ipv4Addr) {
+        self.held.remove(&ip);
+        self.failures.retain(|(_, failed)| *failed != ip);
+        self.mark_proof(ip, false);
+    }
+
+    fn take_back_a_failure(&mut self, ip: Ipv4Addr) {
+        if let Some(at) = self.failures.iter().rposition(|(_, failed)| *failed == ip) {
+            self.failures.remove(at);
+        }
+        self.mark_proof(ip, false);
+    }
+
     fn mark_proof(&mut self, ip: Ipv4Addr, is_out: bool) {
         if let Some(has_proof) = self.running.get_mut(&ip) {
             *has_proof = is_out;
@@ -161,10 +174,7 @@ impl Holds {
             if let Some(hold) = before.held.get(&ip) {
                 kept.held.insert(ip, hold.clone());
             }
-            if let Some(at) = kept.failures.iter().rposition(|(_, failed)| *failed == ip) {
-                kept.failures.remove(at);
-            }
-            kept.mark_proof(ip, false);
+            kept.take_back_a_failure(ip);
             if let (Some(known), Some(earlier)) = (kept.known.get_mut(&ip), before.known.get(&ip)) {
                 *known = *earlier;
             }
@@ -191,22 +201,46 @@ impl Holds {
     }
 
     pub async fn welcome(&self, ip: Ipv4Addr) {
-        let is_news = {
-            let mut kept = lock(&self.kept);
-            let before = kept.clone();
-            kept.held.remove(&ip);
-            kept.failures.retain(|(_, failed)| *failed != ip);
-            kept.mark_proof(ip, false);
+        self.change(|kept| {
+            kept.clear(ip);
             let known = kept.known.entry(ip).or_insert(Known { at: now(), cuts: 0 });
             known.cuts = 0;
             if known.at + DAY <= now() {
                 known.at = now();
             }
+        })
+        .await;
+    }
+
+    pub async fn clear(&self, ip: Ipv4Addr) {
+        self.change(|kept| kept.clear(ip)).await;
+    }
+
+    pub async fn acquit(&self, ip: Ipv4Addr) {
+        self.change(|kept| {
+            if kept.running.get(&ip) == Some(&true) {
+                kept.take_back_a_failure(ip);
+            }
+        })
+        .await;
+    }
+
+    async fn change(&self, change: impl FnOnce(&mut Kept)) {
+        let is_news = {
+            let mut kept = lock(&self.kept);
+            let before = kept.clone();
+            change(&mut kept);
             *kept != before
         };
         if is_news {
             self.save().await;
         }
+    }
+
+    pub fn knows(&self, ip: Ipv4Addr) -> bool {
+        let mut kept = lock(&self.kept);
+        kept.forget_the_old(now());
+        kept.known.contains_key(&ip)
     }
 
     pub fn begin(self: &Arc<Self>, ip: Ipv4Addr) -> Turn {

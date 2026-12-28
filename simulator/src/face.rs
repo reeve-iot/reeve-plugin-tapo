@@ -95,6 +95,7 @@ pub struct Face {
     pub logs: Vec<Value>,
     pub refuses_logs_of: Option<Value>,
     pub empty_looks_at_logs: u32,
+    pub next_answer: Option<Value>,
     pub obedience: Obedience,
     pub obeys_only: Option<usize>,
 }
@@ -134,6 +135,7 @@ impl Face {
             logs: Vec::new(),
             refuses_logs_of: None,
             empty_looks_at_logs: 0,
+            next_answer: None,
             obedience: Obedience::default(),
             obeys_only: None,
         }
@@ -146,6 +148,9 @@ impl Face {
     }
 
     pub fn answer(&mut self, request: &Value) -> Value {
+        if let Some(answer) = self.next_answer.take() {
+            return answer;
+        }
         if self.model == Model::OldKasaPlug {
             return json!({});
         }

@@ -27,6 +27,7 @@ pub struct Device {
     pub proofs: AtomicUsize,
     pub attempts: AtomicUsize,
     pub queries: AtomicUsize,
+    pub garbles_the_next_answer: AtomicBool,
     pub methods: Mutex<Vec<String>>,
     pub klap: Klap,
     pub tpap: Tpap,
@@ -78,6 +79,9 @@ impl Device {
     pub fn tpap_request(&self, token: &str, body: &[u8]) -> Option<Option<Vec<u8>>> {
         if self.ends_every_session.load(Ordering::SeqCst) {
             return None;
+        }
+        if self.garbles_the_next_answer.swap(false, Ordering::SeqCst) {
+            return Some(Some(vec![0x5A; 64]));
         }
         let mut is_dropped = false;
         let commands = self.commands();

@@ -58,6 +58,7 @@ impl Simulator {
             proofs: AtomicUsize::new(0),
             attempts: AtomicUsize::new(0),
             queries: AtomicUsize::new(0),
+            garbles_the_next_answer: AtomicBool::new(false),
             methods: Mutex::default(),
             klap: Klap::new(&options.username, &options.password),
             tpap: Tpap::new(&options.password),
@@ -127,6 +128,10 @@ impl Simulator {
 
     pub fn think_about_proofs_after(&self, count: usize) {
         self.device.thinks_after_proofs.store(self.proofs() + count, Ordering::SeqCst);
+    }
+
+    pub fn garble_the_next_answer(&self) {
+        self.device.garbles_the_next_answer.store(true, Ordering::SeqCst);
     }
 
     pub fn proofs(&self) -> usize {

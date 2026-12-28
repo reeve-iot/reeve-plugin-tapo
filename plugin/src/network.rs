@@ -257,6 +257,7 @@ impl Shared {
         let session = Session::open(&self.config.account, found, Permit { holds: holds.clone(), ip }).await;
         match &session {
             Ok(_) => holds.welcome(ip).await,
+            Err(Trouble::Damaged | Trouble::Refused(_) | Trouble::Unknown) => holds.acquit(ip).await,
             Err(trouble) => holds.put(ip, trouble).await,
         }
         session
@@ -265,7 +266,7 @@ impl Shared {
     async fn search_once(self: &Arc<Self>) -> Vec<String> {
         let search = search(&self.config).await;
         let mut troubles = search.troubles;
-        let gate = Arc::new(Semaphore::new(LOGINS_AT_ONCE));
+        let places = Arc::new(Semaphore::new(LOGINS_AT_ONCE));
         let mut logins = JoinSet::new();
         let mut waiting = 0;
         let mut is_closed = false;
@@ -273,10 +274,9 @@ impl Shared {
             if self.pass_on(&found) {
                 continue;
             }
-            let (shared, gate) = (self.clone(), gate.clone());
+            let (shared, places) = (self.clone(), places.clone());
             logins.spawn(async move {
-                let _turn = gate.acquire_owned().await;
-                let outcome = shared.greet(&found).await;
+                let outcome = shared.greet(&found, &places).await;
                 (*found.address.ip(), outcome)
             });
         }
@@ -304,7 +304,11 @@ impl Shared {
         troubles
     }
 
-    async fn greet(self: &Arc<Self>, found: &Found) -> Result<(), Trouble> {
+    async fn greet(self: &Arc<Self>, found: &Found, places: &Semaphore) -> Result<(), Trouble> {
+        if self.kept().is_some_and(|kept| kept.holds.knows(*found.address.ip())) {
+            let _place = places.acquire().await;
+            return self.admit(self.sign_in(found).await?, found);
+        }
         let _turn = self.turn(found).await?;
         let session = self.log_in(found).await?;
         self.admit(session, found)
