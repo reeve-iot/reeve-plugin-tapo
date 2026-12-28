@@ -784,8 +784,9 @@ fn announcement(port: u16) -> Vec<u8> {
 }
 
 fn announce(asked: Ipv4Addr, answers_from: Ipv4Addr, port: u16) {
+    let is_same = asked == answers_from;
     let asked = UdpSocket::bind((asked, 20002)).unwrap();
-    let answering = UdpSocket::bind((answers_from, 0)).unwrap();
+    let answering = if is_same { asked.try_clone() } else { UdpSocket::bind((answers_from, 20002)) }.unwrap();
     std::thread::spawn(move || {
         while let Ok((_, from)) = asked.recv_from(&mut [0; 2048]) {
             let _ = answering.send_to(&announcement(port), from);

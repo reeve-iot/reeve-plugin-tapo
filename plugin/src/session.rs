@@ -11,7 +11,7 @@ use tapo::{
 
 use crate::commands::Change;
 use crate::config::Account;
-use crate::gate::Gate;
+use crate::gate::{Fault, Gate};
 use crate::reading::{self, Body, Meter, Reading};
 use crate::search::Found;
 use crate::store::now;
@@ -377,9 +377,17 @@ impl Handler {
     }
 }
 
+fn told_by(gate: &Gate, trouble: Trouble) -> Trouble {
+    match (trouble, gate.last_fault()) {
+        (Trouble::Unreachable | Trouble::Damaged | Trouble::Unknown, Some(Fault::NoAnswer)) => Trouble::Unreachable,
+        (Trouble::Unreachable | Trouble::Damaged | Trouble::Unknown, Some(Fault::UnusableAnswer)) => Trouble::Damaged,
+        (trouble, _) => trouble,
+    }
+}
+
 async fn login<T>(gate: &Gate, work: impl Future<Output = Result<T, Error>>) -> Result<T, Trouble> {
     gate.expect_a_login();
-    work.await.map_err(|error| match Trouble::from(error) {
+    work.await.map_err(|error| match told_by(gate, Trouble::from(error)) {
         trouble if trouble.hold().is_none() && gate.has_sent_a_proof() => Trouble::LoginFailed,
         trouble => trouble,
     })
