@@ -18,10 +18,11 @@ pub enum Model {
     Hub,
     Camera,
     KasaPlug,
+    OldKasaPlug,
 }
 
 impl Model {
-    pub const ALL: [Model; 11] = [
+    pub const ALL: [Model; 12] = [
         Model::Plug,
         Model::MeteredPlug,
         Model::WallSwitch,
@@ -33,6 +34,7 @@ impl Model {
         Model::Hub,
         Model::Camera,
         Model::KasaPlug,
+        Model::OldKasaPlug,
     ];
 
     pub fn name(self) -> &'static str {
@@ -48,6 +50,7 @@ impl Model {
             Model::Hub => "H100",
             Model::Camera => "C220",
             Model::KasaPlug => "KP125M",
+            Model::OldKasaPlug => "HS110",
         }
     }
 
@@ -59,12 +62,13 @@ impl Model {
             Model::Hub => "SMART.TAPOHUB",
             Model::Camera => "SMART.IPCAMERA",
             Model::KasaPlug => "SMART.KASAPLUG",
+            Model::OldKasaPlug => "IOT.SMARTPLUGSWITCH",
         }
     }
 
     fn components(self) -> &'static [&'static str] {
         match self {
-            Model::Plug | Model::WallSwitch | Model::Camera | Model::KasaPlug => &["device"],
+            Model::Plug | Model::WallSwitch | Model::Camera | Model::KasaPlug | Model::OldKasaPlug => &["device"],
             Model::MeteredPlug => &["device", "energy_monitoring"],
             Model::Dimmer | Model::WhiteBulb => &["device", "brightness"],
             Model::Bulb | Model::LightStrip => &["device", "brightness", "color", "color_temperature"],
@@ -142,6 +146,9 @@ impl Face {
     }
 
     pub fn answer(&mut self, request: &Value) -> Value {
+        if self.model == Model::OldKasaPlug {
+            return json!({});
+        }
         let outcome = match request["method"].as_str() {
             Some("control_child") => self.control_child(&request["params"]),
             Some(method) => self.own(method, &request["params"]),

@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 use crate::config::{Account, Config};
 use crate::devices;
-use crate::holds::{Holds, Permit};
+use crate::holds::{Holds, Permit, Turn as LoginTurn};
 use crate::lock;
 use crate::memory::Memory;
 use crate::reporter::Reporter;
@@ -143,7 +143,9 @@ impl Network {
     }
 
     pub fn health(&self) -> HealthReport {
-        let Some(mut troubles) = lock(&self.shared.outcome).clone() else {
+        let outcome = lock(&self.shared.outcome).clone();
+        let waiting = self.shared.kept().map_or(0, |kept| kept.holds.waiting());
+        let Some(mut troubles) = outcome.or((waiting > 0).then(Vec::new)) else {
             return HealthReport::new(PluginHealthStatus::Healthy).with_message("Looking for devices.");
         };
         let devices = lock(&self.shared.devices);
@@ -152,6 +154,10 @@ impl Network {
             if let Some(trouble) = &status.trouble {
                 troubles.push(format!("{}: {trouble}.", status.name));
             }
+        }
+        if waiting > 0 && troubles.is_empty() {
+            let message = format!("Signing in to devices; {waiting} wait for their turn.");
+            return HealthReport::new(PluginHealthStatus::Healthy).with_message(message);
         }
         if troubles.is_empty() {
             let message = match devices.len() {
@@ -222,6 +228,21 @@ impl Shared {
     }
 
     pub async fn sign_in(&self, found: &Found) -> Result<Session, Trouble> {
+        let _turn = self.kept().map(|kept| kept.holds.begin(*found.address.ip()));
+        self.log_in(found).await
+    }
+
+    async fn turn(&self, found: &Found) -> Result<Option<LoginTurn>, Trouble> {
+        let ip = *found.address.ip();
+        match self.kept() {
+            Some(kept) if found.trouble.is_none() && !kept.holds.is_closed() && kept.holds.on(ip).is_none() => {
+                kept.holds.turn(ip).await.map(Some).ok_or(Trouble::TooManyFailures)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    async fn log_in(&self, found: &Found) -> Result<Session, Trouble> {
         if let Some(trouble) = &found.trouble {
             return Err(trouble.clone());
         }
@@ -284,12 +305,8 @@ impl Shared {
     }
 
     async fn greet(self: &Arc<Self>, found: &Found) -> Result<(), Trouble> {
-        if self.kept().is_some_and(|kept| {
-            found.trouble.is_none() && kept.holds.on(*found.address.ip()).is_none() && kept.holds.keeps_out(*found.address.ip())
-        }) {
-            return Err(Trouble::TooManyFailures);
-        }
-        let session = self.sign_in(found).await?;
+        let _turn = self.turn(found).await?;
+        let session = self.log_in(found).await?;
         self.admit(session, found)
     }
 

@@ -1125,7 +1125,7 @@ fn many_failed_logins_stop_the_search_for_new_devices_only() {
 
     let guesses = || strangers.iter().map(Simulator::login_attempts).sum::<usize>();
     let before = guesses();
-    assert!((5..=8).contains(&before), "{before} logins");
+    assert_eq!(before, 5);
     switch_socket(&instance, true).unwrap();
     instance.stop().unwrap();
 
@@ -1454,8 +1454,8 @@ fn a_known_hub_that_is_signed_in_to_twice_and_cut_off_once_rests_shortly() {
 
 #[test]
 fn a_silent_kasa_device_is_left_to_the_other_plugin_and_its_login_is_no_failed_one() {
-    for login in [Login::Klap, Login::Tpap] {
-        let device = simulate_with(Model::KasaPlug, |options| {
+    for (model, login) in [(Model::KasaPlug, Login::Klap), (Model::KasaPlug, Login::Tpap), (Model::OldKasaPlug, Login::Klap)] {
+        let device = simulate_with(model, |options| {
             options.login = login;
             options.answers_discovery = false;
             options.port = 8080;
@@ -1468,8 +1468,8 @@ fn a_silent_kasa_device_is_left_to_the_other_plugin_and_its_login_is_no_failed_o
         wait_health(&instance, "use the plugin TP-Link Kasa");
 
         let (_, holds) = holds_in(&stored);
-        assert_eq!((&holds["failures"], &holds["held"], device.proofs()), (&json!([]), &json!({}), 1), "{login:?}");
-        assert!(harness.asked::<Value>("device.discovered").is_empty(), "{login:?}");
+        assert_eq!((&holds["failures"], &holds["held"], device.proofs()), (&json!([]), &json!({}), 1), "{model:?} {login:?}");
+        assert!(harness.asked::<Value>("device.discovered").is_empty(), "{model:?} {login:?}");
         instance.stop().unwrap();
     }
 }
@@ -1526,4 +1526,32 @@ fn a_device_that_names_more_children_than_any_has_is_not_polled() {
         assert!(harness.asked::<Value>("device.state").is_empty(), "{model:?}");
         instance.stop().unwrap();
     }
+}
+
+#[test]
+fn good_new_devices_wait_for_their_turn_beside_failed_logins() {
+    let devices: Vec<Simulator> = (0..16)
+        .map(|number| {
+            simulate_with(Model::Plug, |options| {
+                options.login = Login::Klap;
+                options.port = 8080;
+                options.mac = format!("5C-62-8B-01-03-{number:02}");
+                if number < 2 {
+                    options.password = "guessed".into();
+                }
+            })
+        })
+        .collect();
+    let harness = plugin();
+    let mut fields = configured(&devices.iter().collect::<Vec<_>>());
+    fields["pollSeconds"] = json!("3600");
+    let instance = harness.create(fields);
+    instance.start().unwrap();
+
+    for number in 2..16 {
+        state(&harness, &format!("tapo-5c628b0103{number:02}"), |_| true);
+    }
+
+    let (_, message) = wait_health(&instance, "it rejected the TP-Link account");
+    assert!(!message.contains("Too many logins"), "{message}");
 }

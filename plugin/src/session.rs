@@ -112,7 +112,13 @@ impl Session {
         let (holds, ip) = (permit.holds.clone(), permit.ip);
         let gate = Gate::open(found.address, permit).await.map_err(|_| Trouble::Unknown)?;
         let handler = login(&gate, Handler::connect(account, &gate, found.kind)).await?;
-        let info = handler.info().await?;
+        let info = match handler.info().await.map_err(Trouble::from) {
+            Err(Trouble::Damaged | Trouble::Refused(_)) if gate.last_fault().is_none() => {
+                holds.welcome(ip).await;
+                return Err(Trouble::OtherPlugin);
+            }
+            info => info?,
+        };
         holds.welcome(ip).await;
         let family = info["type"].as_str().unwrap_or_default();
         if let Some(foreign) = foreign(family, info["model"].as_str().unwrap_or_default()) {
